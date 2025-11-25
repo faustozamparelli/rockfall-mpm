@@ -1,3 +1,6 @@
 [submodule "quadgrid"]
 	path = quadgrid
 	url = https://github.com/carlodefalco/quadgrid.git
+[submodule "external/json"]
+	path = external/json
+	url = git@github.com:nlohmann/json.git
