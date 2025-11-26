@@ -71,35 +71,10 @@ int main() {
         std::fill(grid_vars["ux"].begin (), grid_vars["ux"].end (), 0.0);
         std::fill(grid_vars["uy"].begin (), grid_vars["uy"].end (), 0.0);
 
-        // G2P: interpolate dispalement at particle position
+        //solve displacement equation on the grid
+
+        // G2P: interpolate displacement at particle position
         p.g2p (grid_vars, {"ux", "uy"}, {"uxp", "uyp"});
-        
-        // Debug output for g2p results
-        if (it < 10 || it % 100 == 0) {  // Print first 10 iterations and every 100th
-            std::cout << "Iteration " << it << ":" << std::endl;
-            std::cout << "  First few particle displacements (uxp, uyp):" << std::endl;
-            for (int i = 0; std::min(5, (int)p.dprops["uxp"].size()); ++i) {
-                std::cout << "    Particle " << i << ": uxp=" << p.dprops["uxp"][i] 
-                         << ", uyp=" << p.dprops["uyp"][i] << std::endl;
-            }
-            
-            // Check if particles have non-zero displacements
-            bool has_displacement = false;
-            for (const auto& ux : p.dprops["uxp"]) {
-                if (std::abs(ux) > 1e-10) {
-                    has_displacement = true;
-                    break;
-                }
-            }
-            for (const auto& uy : p.dprops["uyp"]) {
-                if (std::abs(uy) > 1e-10) {
-                    has_displacement = true;
-                    break;
-                }
-            }
-            std::cout << "  Has non-zero displacement: " << (has_displacement ? "YES" : "NO") << std::endl;
-            std::cout << std::endl;
-        }
     }
     
     return 0;
