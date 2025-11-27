@@ -1,24 +1,90 @@
-%% test 0: square qith two different properties
+%% test 0: square with two different properties
+clear all
+
+% particle data
 L=1;
-min_x=0.5; max_x=0.5+L;
-min_y=0.5; max_y=0.5+L;
+min_x=0.2; max_x=0.2+L;
+min_y=0.001; max_y=0.0+L;
+% Number of Gauss points per cell (ngauss x ngauss points per cell)
+ngauss = 3;
 
+% Grid properties - extended beyond material domain
+grid_min_x = 0.0;     % Start grid before material (material starts at 0.2)
+grid_max_x = 1.4;     % Extend grid beyond material (material ends at 1.2)  
+grid_min_y = 0.0;     % Start grid at bottom (material starts at 0.001)
+grid_max_y = 1.4;     % Extend grid above material (material ends at 1.001)
 
-Npx=100;
-Npy=100;
-xx=linspace(min_x,max_x,Npx);
-yy=linspace(min_y,max_y,Npy);
+Lg_x = grid_max_x - grid_min_x;  % Grid width
+Lg_y = grid_max_y - grid_min_y;  % Grid height
+Nx = 70;  % More cells to cover larger domain
+Ny = 70;  % More cells to cover larger domain
+hx = Lg_x / Nx;
+hy = Lg_y / Ny;
 
-[XX,YY]=meshgrid(xx,yy);
-mat_points=[XX(:),YY(:)];
+% Get Gauss quadrature points and weights
+[gauss_points_1d, gauss_weights_1d] = get_gauss_quadrature(ngauss);
+
+% Create all Gauss points in each cell
+mat_points = [];
+gauss_weights = [];
+
+% Only place material points within the material domain
+material_Nx = 50;  % Material discretization (not grid discretization)
+material_Ny = 50;
+
+for i = 1:material_Nx
+    for j = 1:material_Ny
+        % Cell boundaries within material domain
+        x_left = min_x + (i-1) * (max_x - min_x) / material_Nx;
+        x_right = min_x + i * (max_x - min_x) / material_Nx;
+        y_bottom = min_y + (j-1) * (max_y - min_y) / material_Ny;
+        y_top = min_y + j * (max_y - min_y) / material_Ny;
+        
+        % Cell center and half-widths
+        x_center = (x_left + x_right) / 2;
+        y_center = (y_bottom + y_top) / 2;
+        dx_half = (x_right - x_left) / 2;
+        dy_half = (y_top - y_bottom) / 2;
+        
+        % Place Gauss points in this cell
+        for ig = 1:ngauss
+            for jg = 1:ngauss
+                % Map from reference [-1,1] to physical coordinates
+                x_gauss = x_center + gauss_points_1d(ig) * dx_half;
+                y_gauss = y_center + gauss_points_1d(jg) * dy_half;
+                
+                mat_points = [mat_points; x_gauss, y_gauss];
+                
+                % Gauss weight for this point 
+                % Jacobian transformation from [-1,1]x[-1,1] to physical cell
+                jacobian = dx_half * dy_half;  % |J| = dx/2 * dy/2
+                weight = jacobian * gauss_weights_1d(ig) * gauss_weights_1d(jg);
+                gauss_weights = [gauss_weights; weight];
+            end
+        end
+    end
+end
+
 NP=size(mat_points,1);
 
+% Quick validation: check total volume
+total_domain_volume = (max_x - min_x) * (max_y - min_y);
+total_gauss_volume = sum(gauss_weights);
+volume_ratio = total_gauss_volume / total_domain_volume;
+
+% Only warn if volume conservation is significantly off
+if abs(volume_ratio - 1.0) > 1e-10
+    fprintf('Warning: Volume ratio = %.6f (should be 1.0)\n', volume_ratio);
+end
+
+
+%particle properties
 Erock=10;
 Eclay=1;
 
 nu_rock=0.2;
 nu_clay=0.4;
-interface=@(x,y)0.5+0.3*x;
+interface=@(x,y)0.3+0.3*x;
 
 isclay=mat_points(:,2)<=interface(mat_points(:,1));
 E=Erock*ones(NP,1);
@@ -26,18 +92,49 @@ E(isclay)=Eclay;
 nu=nu_rock*ones(NP,1);
 nu(isclay)=nu_clay;
 
+%phase field parameters
+ell0=1e-3;
+k=0;
+Gc=1;
+
 sigma=zeros(NP,3);
 epsilon=zeros(NP,3);
+
+%impose vertical force on upper layer of particles
+F=1;
+Fx=zeros(NP,1);
+Fy=zeros(NP,1);
+is_upper_layer=(mat_points(:,2)==max(mat_points(:,2)));
+Fy(is_upper_layer)=F;
 
 figure
 scatter(mat_points(:,1),mat_points(:,2),30,E,'filled')
 axis equal
+title(sprintf('Material Points at %dx%d Gauss Integration Points per cell', ngauss, ngauss))
+xlabel('x')
+ylabel('y')
+colorbar
+colormap(jet)
 
-%data for the quadgrid
-Nx=100;
-Ny=100;
-hx=0.1;
-hy=0.1;
+% Show computational grid lines for reference
+hold on
+% Vertical grid lines (computational grid)
+for i = 0:Nx
+    x_line = grid_min_x + i * hx;
+    plot([x_line, x_line], [grid_min_y, grid_max_y], 'k-', 'LineWidth', 0.5);
+end
+% Horizontal grid lines (computational grid)
+for j = 0:Ny
+    y_line = grid_min_y + j * hy;
+    plot([grid_min_x, grid_max_x], [y_line, y_line], 'k-', 'LineWidth', 0.5);
+end
+
+% Also show material domain boundary
+rectangle('Position', [min_x, min_y, max_x-min_x, max_y-min_y], ...
+          'EdgeColor', 'r', 'LineWidth', 2, 'LineStyle', '--');
+hold off
+
+% Grid properties already defined above
 
 
 
@@ -45,11 +142,17 @@ DATA=struct("num_particles",NP,...
             "x", mat_points(:,1),...
             "y", mat_points(:,2),...
             "dprops", struct(...
-                "V_p", ((L^3)/NP)*ones(NP,1),...
+                "V_p", gauss_weights,...
                 "Young_p",E,...
                 "Poisson_p",nu,...
-                "uxp",zeros(NP,1),...
-                "uyp",zeros(NP,1)...
+                "ux_p",zeros(NP,1),...
+                "uy_p",zeros(NP,1),...
+                "Fx_p",Fx,...
+                "Fy_p",Fy,...
+                "ell0_p", ell0*ones(NP,1),...
+                "k_p",k*ones(NP,1),...
+                "Gc_p", Gc*ones(NP,1),...
+                "H_p", zeros(NP,1)...
             ),...
             "iprops", struct("labels",int64(0:NP-1)'...
                ),...
@@ -59,8 +162,11 @@ DATA=struct("num_particles",NP,...
                 "hx",hx,...,
                 "hy",hy),...
             "grid_vars", struct(...
-                    "ux", zeros((Nx+1)*(Ny+1),1),...
-                    "uy", zeros((Nx+1)*(Ny+1),1)...
+                    "ux_g", zeros((Nx+1)*(Ny+1),1),...
+                    "uy_g", zeros((Nx+1)*(Ny+1),1),...
+                    "Fx_g", zeros((Nx+1)*(Ny+1),1),...
+                    "Fy_g", zeros((Nx+1)*(Ny+1),1),...
+                    "Fc_g", zeros((Nx+1)*(Ny+1),1)...
                 ));
                 
 json = jsonencode(DATA);
@@ -68,4 +174,49 @@ json = jsonencode(DATA);
 FID = fopen("DATA.json","w");
 fprintf(FID,json);
 fclose(FID);
+
+%% Function to get Gauss quadrature points and weights
+function [points, weights] = get_gauss_quadrature(ngauss)
+    % Returns Gauss-Legendre quadrature points and weights for interval [-1,1]
+    % Input: ngauss - number of quadrature points (1-5 supported)
+    % Output: points - quadrature points, weights - quadrature weights
+    
+    switch ngauss
+        case 1
+            % 1-point Gauss quadrature (midpoint rule)
+            points = [0];
+            weights = [2];
+            
+        case 2
+            % 2-point Gauss quadrature
+            points = [-1/sqrt(3), 1/sqrt(3)];
+            weights = [1, 1];
+            
+        case 3
+            % 3-point Gauss quadrature
+            points = [-sqrt(3/5), 0, sqrt(3/5)];
+            weights = [5/9, 8/9, 5/9];
+            
+        case 4
+            % 4-point Gauss quadrature
+            a = sqrt(3/7 - 2/7*sqrt(6/5));
+            b = sqrt(3/7 + 2/7*sqrt(6/5));
+            w1 = (18 + sqrt(30))/36;
+            w2 = (18 - sqrt(30))/36;
+            points = [-b, -a, a, b];
+            weights = [w2, w1, w1, w2];
+            
+        case 5
+            % 5-point Gauss quadrature
+            a = 1/3 * sqrt(5 - 2*sqrt(10/7));
+            b = 1/3 * sqrt(5 + 2*sqrt(10/7));
+            w1 = (322 + 13*sqrt(70))/900;
+            w2 = (322 - 13*sqrt(70))/900;
+            points = [-b, -a, 0, a, b];
+            weights = [w2, w1, 128/225, w1, w2];
+            
+        otherwise
+            error('ngauss = %d not implemented. Supported values: 1, 2, 3, 4, 5', ngauss);
+    end
+end
                     
