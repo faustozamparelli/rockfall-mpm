@@ -21,7 +21,7 @@ struct DATA
 
 };
 
-void
+inline void
 from_json (const nlohmann::json &j, DATA &d)
 {
   j.at("num_particles").get_to(d.num_particles);
@@ -35,7 +35,7 @@ from_json (const nlohmann::json &j, DATA &d)
   j.at("grid_properties").at("hy").get_to(d.grid_properties.hy);
 }
 
-DATA::DATA (const char* filename) {
+inline DATA::DATA (const char* filename) {
   nlohmann::json json;
   std::ifstream json_file (filename);
   json_file>>json;
