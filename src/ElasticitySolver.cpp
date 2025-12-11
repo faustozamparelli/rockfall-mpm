@@ -160,7 +160,7 @@ ElasticitySolver::compute_degraded_stress_2D(double eps_xx, double eps_yy, doubl
 
 // Constitutive matrix computation
 Eigen::Matrix3d ElasticitySolver::compute_constitutive_matrix_2D(
-    double eps_xx, double eps_yy, double eps_xy, double k) {
+    double eps_xx, double eps_yy, double eps_xy, double ph_field) {
     
     Eigen::Matrix3d D = Eigen::Matrix3d::Zero();
     
@@ -169,25 +169,25 @@ Eigen::Matrix3d ElasticitySolver::compute_constitutive_matrix_2D(
     
     // Get reference stress
     auto [sigma_xx_0, sigma_yy_0, sigma_xy_0] = 
-        compute_degraded_stress_2D(eps_xx, eps_yy, eps_xy, k);
+        compute_degraded_stress_2D(eps_xx, eps_yy, eps_xy, ph_field);
     
     // Compute derivatives ∂σ/∂ε_xx (column 0)
     auto [sigma_xx_px, sigma_yy_px, sigma_xy_px] = 
-        compute_degraded_stress_2D(eps_xx + h, eps_yy, eps_xy, k);
+        compute_degraded_stress_2D(eps_xx + h, eps_yy, eps_xy, ph_field);
     D(0,0) = (sigma_xx_px - sigma_xx_0) / h;  // ∂σ_xx/∂ε_xx
     D(1,0) = (sigma_yy_px - sigma_yy_0) / h;  // ∂σ_yy/∂ε_xx
     D(2,0) = (sigma_xy_px - sigma_xy_0) / h;  // ∂σ_xy/∂ε_xx
     
     // Compute derivatives ∂σ/∂ε_yy (column 1)
     auto [sigma_xx_py, sigma_yy_py, sigma_xy_py] = 
-        compute_degraded_stress_2D(eps_xx, eps_yy + h, eps_xy, k);
+        compute_degraded_stress_2D(eps_xx, eps_yy + h, eps_xy, ph_field);
     D(0,1) = (sigma_xx_py - sigma_xx_0) / h;  // ∂σ_xx/∂ε_yy
     D(1,1) = (sigma_yy_py - sigma_yy_0) / h;  // ∂σ_yy/∂ε_yy
     D(2,1) = (sigma_xy_py - sigma_xy_0) / h;  // ∂σ_xy/∂ε_yy
     
     // Compute derivatives ∂σ/∂ε_xy (column 2)
     auto [sigma_xx_pxy, sigma_yy_pxy, sigma_xy_pxy] = 
-        compute_degraded_stress_2D(eps_xx, eps_yy, eps_xy + h, k);
+        compute_degraded_stress_2D(eps_xx, eps_yy, eps_xy + h, ph_field);
     D(0,2) = (sigma_xx_pxy - sigma_xx_0) / h;  // ∂σ_xx/∂ε_xy
     D(1,2) = (sigma_yy_pxy - sigma_yy_0) / h;  // ∂σ_yy/∂ε_xy  
     D(2,2) = (sigma_xy_pxy - sigma_xy_0) / h;  // ∂σ_xy/∂ε_xy
@@ -293,16 +293,16 @@ std::pair<Eigen::SparseMatrix<double>, std::vector<idx_t>> ElasticitySolver::ass
         const auto& B = B_matrices[ip];
         
         // Get particle properties from dprops map
-        double k = p.dprops.at("phi_p")[ip];  // Phase field damage parameter from particles
+        double ph_field = p.dprops.at("phi_p")[ip];  // Phase field
         double volume = p.dprops.at("V_p")[ip];  // Particle volume
         
-        // Get particle strain components (assuming they exist)
-        double eps_xx = p.dprops.at("eps_xx")[ip];
-        double eps_yy = p.dprops.at("eps_yy")[ip]; 
-        double eps_xy = p.dprops.at("eps_xy")[ip];
+        // Get particle strain components
+        double eps_xx = p.dprops.at("eps_p_xx")[ip];
+        double eps_yy = p.dprops.at("eps_p_yy")[ip]; 
+        double eps_xy = p.dprops.at("eps_p_xy")[ip];
         
         // Compute constitutive matrix D for this particle
-        Eigen::Matrix3d D = compute_constitutive_matrix_2D(eps_xx, eps_yy, eps_xy, k);
+        Eigen::Matrix3d D = compute_constitutive_matrix_2D(eps_xx, eps_yy, eps_xy, ph_field);
         
         // Get cell containing this particle
         auto icell = grid[p.ptcl_to_grd[ip]];
