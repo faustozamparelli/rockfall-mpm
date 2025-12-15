@@ -76,7 +76,7 @@ Eigen::VectorXd ElasticitySolver_new::assemble_global_force_vector(
     
     // Step 3: Initialize external force vector with correct DOF ordering
     idx_t num_nodes = p.grid.num_global_nodes();
-    idx_t matrix_size = 2 * num_nodes;  // 2D problem: 2 DOFs per node
+    idx_t matrix_size = 2 * num_nodes;  
     Eigen::VectorXd f_ext(matrix_size);
     f_ext.setZero();
     
@@ -167,12 +167,12 @@ ElasticitySolver_new::compute_dof_mapping(particles_t& p) {
     
     for (idx_t inode = 0; inode < num_nodes; ++inode) {
         if (is_active[inode]) {
-            // Active nodes: [0...num_active-1] for x, [num_active...2*num_active-1] for y
+            // Active nodes: 
             node_to_dof_x[inode] = active_idx;
             node_to_dof_y[inode] = active_idx + num_active;
             active_idx++;
         } else {
-            // Inactive nodes: [2*num_active...] for x, [2*num_active+num_inactive...] for y  
+            // Inactive nodes: 
             node_to_dof_x[inode] = 2 * num_active + inactive_idx;
             node_to_dof_y[inode] = 2 * num_active + num_inactive + inactive_idx;
             inactive_idx++;

@@ -5,7 +5,6 @@
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 #include "mpm_data.h"
-#include "PhaseFieldSolver.h"
 #include "ElasticitySolver_new.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
