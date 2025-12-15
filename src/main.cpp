@@ -1,11 +1,16 @@
 #include <iostream>
 #include <fstream>
+#include <vector>
+#include <string>
+#include <map>
+#include <algorithm>
 #include <json.hpp>
 #include <particles.h>
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 #include "mpm_data.h"
-#include "ElasticitySolver_new.h"
+#include "ElasticityAssembler.h"
+#include "LinearSolver.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
@@ -43,8 +48,7 @@ int main() {
     int N_ext_it{1};   // Number of outer iterations for phase field solver
     int N_int_it{10};   // Number of inner iterations for displacement solver
 
-    std::vector<double> res_ux;
-    std::vector<double> res_uy;
+    std::vector<double> res_u;
 
     // Time stepping
     for (int time_it = 0; time_it < N_time_it; ++time_it) {
@@ -56,25 +60,18 @@ int main() {
         // Create particle <-> grid connectivity
         ptcls.init_particle_mesh ();
 
-        // Create instance of ElasticitySolver
-        ElasticitySolver_new EL_solver;
+        ElasticityAssembler EL_assembler;
+        LinearSolver linear_solver;
 
         // compute B-matrices for all particles
-        auto B_matrices = EL_solver.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
+        auto B_matrices = EL_assembler.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
         
         // Compute DOF mapping once for both stiffness matrix and force vector
-        auto [node_to_dof_x, node_to_dof_y, num_active] = EL_solver.compute_dof_mapping(ptcls);
+        auto [node_to_dof_x, node_to_dof_y, num_active] = EL_assembler.compute_dof_mapping(ptcls);
         
         // compute constitutive matrices for all particles      
-        auto D_matrices = EL_solver.compute_constitutive_matrices(ptcls, is_plane_stress);
-        
-        // Assemble global external force vector in blocked DOF ordering
-        Eigen::VectorXd f_ext = EL_solver.assemble_global_force_vector(ptcls, grid_vars, 
-                                                                      node_to_dof_x, node_to_dof_y);
-        
-         //initialize the residuals
-        res_ux=ptcls.dprops["f_ext_x_p"];
-        res_uy=ptcls.dprops["f_ext_y_p"];
+        auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
+
         
         // Phase field outer loop
         int max_ext_it = is_phase_field ? N_ext_it : 1;
@@ -87,23 +84,31 @@ int main() {
                 ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
             
-            double du_x{0.0};
-            double du_y{0.0};
             // Elasticity inner loop
             if (is_elasticity) {
+                // Assemble external force vector
+                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, 
+                                                                    node_to_dof_x, node_to_dof_y);
+                
+                // Initialize internal forces to zero for first iteration
+                Eigen::VectorXd f_int = Eigen::VectorXd::Zero(f_ext.size());
+                
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
-                    
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
                     
-                    auto K_global = EL_solver.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, 
+                    // Assemble stiffness matrix
+                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, 
                                                                                 node_to_dof_x, node_to_dof_y, num_active);
-                    std::cout << "  Stiffness matrix assembled" << std::endl;
                     
-                    auto f_ext = EL_solver.assemble_global_force_vector(ptcls, grid_vars, 
-                                                                        node_to_dof_x, node_to_dof_y);
-                    std::cout << "  Forcing vector assembled" << std::endl;
+                    // Compute residual: res_u = f_ext - f_int
+                    Eigen::VectorXd res_u = f_ext - f_int;
+                   
+                    // Solve linear system K * du = res_u
+                    Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
+                    int pippo{1};
                     
-                    // TODO: Solve linear system K * u = f
+                    
+                    
                     // TODO: Update particle displacements
                     
                 } // end elasticity inner loop
