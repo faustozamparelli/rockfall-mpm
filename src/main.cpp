@@ -105,9 +105,6 @@ int main() {
                    
                     // Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
-                    int pippo{1};
-                    
-                    
                     
                     // TODO: Update particle displacements
                     
