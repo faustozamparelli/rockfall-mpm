@@ -13,6 +13,28 @@
 #include "LinearSolver.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
+
+// Function to export simulation results for visualization
+void export_data(const particles_t& ptcls, 
+                const std::map<std::string, std::vector<double>>& grid_vars,
+                const std::string& dataDir, 
+                int time, 
+                const std::string& label = "") {
+    
+    std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
+    
+    // Export particle data to CSV for visualization in ParaView
+    std::string filename = dataDir + "particles_" + time_label + ".csv";
+    std::ofstream outfile(filename);
+    ptcls.print<particles_t::output_format::csv>(outfile);
+    outfile.close();
+    std::cout << "Exported particle data to " << filename << std::endl;
+    
+    // Export grid data to VTS format for ParaView visualization
+    std::string grid_filename = dataDir + "grid_" + time_label + ".vts";
+    ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars);
+    std::cout << "Exported grid data to " << grid_filename << std::endl;
+}
 class
 stepper {
 private :
@@ -69,11 +91,13 @@ int main() {
     std::map<std::string, std::vector<double>> grid_vars= 
     jfile["grid_vars"].get<std::map<std::string, std::vector<double>>> ();
     
+    // Export initial conditions (time = 0)
+    export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{1};  // Number of time steps to simulate
+    int N_time_it{3};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
-    int N_int_it{2};   // Number of inner iterations for displacement solver
+    int N_int_it{10};   // Number of inner iterations for displacement solver
 
     std::vector<double> res_u;
 
@@ -81,18 +105,18 @@ int main() {
     std::vector<Eigen::Vector3d> eps_p(ptcls.num_particles);
 
     for (size_t p = 0; p < ptcls.num_particles; ++p) {
-        eps_p[p] << ptcls.dprops["eps_p_xx"][p], 
-                    ptcls.dprops["eps_p_yy"][p], 
-                    ptcls.dprops["gamma_p_xy"][p];
+        eps_p[p] << ptcls.dprops["eps_xx_p"][p], 
+                    ptcls.dprops["eps_yy_p"][p], 
+                    ptcls.dprops["gamma_xy_p"][p];
     }
 
     // initialize particle stress from particle properties
     std::vector<Eigen::Vector3d> sigma_p(ptcls.num_particles);
 
     for (size_t p = 0; p < ptcls.num_particles; ++p) {
-        sigma_p[p] << ptcls.dprops["sigma_p_xx"][p], 
-                      ptcls.dprops["sigma_p_yy"][p], 
-                      ptcls.dprops["sigma_p_xy"][p];
+        sigma_p[p] << ptcls.dprops["sigma_xx_p"][p], 
+                      ptcls.dprops["sigma_yy_p"][p], 
+                      ptcls.dprops["sigma_xy_p"][p];
     }
     auto sigma_p0 = sigma_p;
 
@@ -204,17 +228,8 @@ int main() {
             step(p);
         }
         
-        // Export results to CSV for visualization in ParaView
-        std::string filename = dataDir + "particles_" + std::to_string(time_it) + ".csv";
-        std::ofstream outfile(filename);
-        ptcls.print<particles_t::output_format::csv>(outfile);
-        outfile.close();
-        std::cout << "Exported particle data to " << filename << std::endl;
-        
-        // Export grid data to VTS format for ParaView visualization
-        std::string grid_filename = dataDir + "grid_" + std::to_string(time_it) + ".vts";
-        ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars);
-        std::cout << "Exported grid data to " << grid_filename << std::endl;
+        // Export simulation results for visualization
+        export_data(ptcls, grid_vars, dataDir, time_it + 1, "time");
         
     }
     return 0;
