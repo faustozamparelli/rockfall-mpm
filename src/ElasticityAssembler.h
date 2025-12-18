@@ -58,4 +58,21 @@ public:
         const std::vector<idx_t>& node_to_dof_x,
         const std::vector<idx_t>& node_to_dof_y,
         idx_t num_active);
+
+    // Computes strain increments at particles from displacement increments
+    std::vector<Eigen::Vector3d> compute_strain_increments(
+        particles_t& p,
+        const std::vector<std::vector<BMatrix>>& B_matrices,
+        const Eigen::VectorXd& du,
+        const std::vector<idx_t>& node_to_dof_x,
+        const std::vector<idx_t>& node_to_dof_y);
+
+    // Computes internal forces from particle stresses
+    Eigen::VectorXd compute_internal_forces(
+        particles_t& p,
+        const std::vector<std::vector<BMatrix>>& B_matrices,
+        const std::vector<Eigen::Vector3d>& sigma_p,
+        const std::vector<Eigen::Vector3d>& sigma_p0,
+        const std::vector<idx_t>& node_to_dof_x,
+        const std::vector<idx_t>& node_to_dof_y);
 };

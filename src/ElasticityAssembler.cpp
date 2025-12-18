@@ -273,3 +273,78 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     
     return K_global;
 }
+
+// Function to compute strain increments at particles from displacement increments on grid
+std::vector<Eigen::Vector3d> ElasticityAssembler::compute_strain_increments(
+    particles_t& p,
+    const std::vector<std::vector<BMatrix>>& B_matrices,
+    const Eigen::VectorXd& du,
+    const std::vector<idx_t>& node_to_dof_x,
+    const std::vector<idx_t>& node_to_dof_y) {
+    
+    std::vector<Eigen::Vector3d> d_eps_p(p.num_particles);
+    
+    // Loop over all particles
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        Eigen::Vector3d strain_increment = Eigen::Vector3d::Zero();
+        
+        // Get the cell for this particle
+        auto icell = p.grid[p.ptcl_to_grd[ip]];
+        
+        // Sum contributions from all nodes in the cell (4 nodes for quadrilateral)
+        for (int inode = 0; inode < 4; ++inode) {
+            idx_t global_node = icell.gt(inode);
+            
+            // Extract displacement increments for this node
+            Eigen::Vector2d u_node;
+            u_node(0) = du(node_to_dof_x[global_node]); // x-displacement
+            u_node(1) = du(node_to_dof_y[global_node]); // y-displacement
+            
+            // Compute strain contribution: B * u_node
+            strain_increment += B_matrices[ip][global_node].B * u_node;
+        }
+        
+        d_eps_p[ip] = strain_increment;
+    }
+    
+    return d_eps_p;
+}
+
+// Function to compute internal forces from particle stresses
+Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
+    particles_t& p,
+    const std::vector<std::vector<BMatrix>>& B_matrices,
+    const std::vector<Eigen::Vector3d>& sigma_p,
+    const std::vector<Eigen::Vector3d>& sigma_p0,
+    const std::vector<idx_t>& node_to_dof_x,
+    const std::vector<idx_t>& node_to_dof_y) {
+    
+    // Initialize internal force vector
+    Eigen::VectorXd f_int = Eigen::VectorXd::Zero(node_to_dof_x.size() + node_to_dof_y.size());
+    
+    // Loop over all particles
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        // Get particle area (or volume in 3D)
+        double A_p = p.dprops.at("V_p")[ip];  // Particle volume (area for 2d)
+
+        // Get the cell for this particle
+        auto icell = p.grid[p.ptcl_to_grd[ip]];
+        
+        // Loop over nodes in the cell (4 nodes for quadrilateral)
+        for (int inode = 0; inode < 4; ++inode) {
+            idx_t global_node = icell.gt(inode);
+            
+            // Get B-matrix for this particle-node combination
+            const auto& B_ip = B_matrices[ip][global_node].B;
+            
+            // Compute force contributions: f = B^T * sigma * A_p
+            Eigen::Vector2d f_node = B_ip.transpose() * (sigma_p[ip]-sigma_p0[ip]) * A_p;
+            
+            // Add contributions to global internal force vector
+            f_int(node_to_dof_x[global_node]) += f_node(0);  // x-component
+            f_int(node_to_dof_y[global_node]) += f_node(1);  // y-component
+        }
+    }
+    
+    return f_int;
+}
