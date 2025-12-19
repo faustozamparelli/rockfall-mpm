@@ -87,9 +87,12 @@ int main() {
     // Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
 
-    // load grid variables
+    // load grid variables and node information (bc flags)
     std::map<std::string, std::vector<double>> grid_vars= 
     jfile["grid_vars"].get<std::map<std::string, std::vector<double>>> ();
+    
+    std::map<std::string, std::vector<int>> node_info= 
+    jfile["node_info"].get<std::map<std::string, std::vector<int>>> ();
     
     // Export initial conditions (time = 0)
     export_data(ptcls, grid_vars, dataDir, 0, "time");
@@ -97,7 +100,7 @@ int main() {
     // Set number of iterations
     int N_time_it{3};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
-    int N_int_it{10};   // Number of inner iterations for displacement solver
+    int N_int_it{3};   // Number of inner iterations for displacement solver
 
     std::vector<double> res_u;
 
@@ -137,8 +140,8 @@ int main() {
         // 3) compute B-matrices for all particles
         auto B_matrices = EL_assembler.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
         
-        // 4) Compute DOF mapping once for both stiffness matrix and force vector [x_active, y_active, x_inactive, y_inactive]
-        auto [node_to_dof_x, node_to_dof_y, num_active] = EL_assembler.compute_dof_mapping(ptcls);
+        // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
+        auto [node_to_dof_x, node_to_dof_y, num_active] = EL_assembler.compute_dof_mapping(ptcls, node_info);
         
         // 5) compute constitutive matrices for all particles      
         auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
@@ -161,7 +164,7 @@ int main() {
             if (is_elasticity) {
                 // Assemble external force vector
                 auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, 
-                                                                    node_to_dof_x, node_to_dof_y);
+                                                                    node_to_dof_x, node_to_dof_y, num_active);
                 
                 // Initialize internal forces to zero for first iteration
                 Eigen::VectorXd res_u = f_ext;
