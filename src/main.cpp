@@ -181,7 +181,10 @@ int main() {
                    
                     // Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
-                    
+                    for (int i = 0; i < du.size(); ++i) {
+                        std::cout << "du[" << i << "] = " << du[i] << std::endl;
+                    }
+
                     // Update displacements on the grid
                     u += du;
 

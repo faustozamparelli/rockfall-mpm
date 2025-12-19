@@ -6,7 +6,7 @@ L=1;
 min_x=0.2; max_x=0.2+L;
 min_y=0.001; max_y=0.0+L;
 % Number of Gauss points per cell (ngauss x ngauss points per cell)
-ngauss = 3;
+ngauss = 2;
 
 % Grid properties - extended beyond material domain
 grid_min_x = 0.0;     % Start grid before material (material starts at 0.2)
@@ -16,8 +16,8 @@ grid_max_y = 1.4;     % Extend grid above material (material ends at 1.001)
 
 Lg_x = grid_max_x - grid_min_x;  % Grid width
 Lg_y = grid_max_y - grid_min_y;  % Grid height
-Nx = 70;  % More cells to cover larger domain
-Ny = 70;  % More cells to cover larger domain
+Nx = 14;  % More cells to cover larger domain
+Ny = 14;  % More cells to cover larger domain
 hx = Lg_x / Nx;
 hy = Lg_y / Ny;
 
@@ -29,8 +29,8 @@ mat_points = [];
 gauss_weights = [];
 
 % Only place material points within the material domain
-material_Nx = 50;  % Material discretization (not grid discretization)
-material_Ny = 50;
+material_Nx = 10;  % Material discretization (not grid discretization)
+material_Ny = 10;
 
 for i = 1:material_Nx
     for j = 1:material_Ny
@@ -141,13 +141,15 @@ hold off
 
 % Grid properties already defined above
 
-% Mark boundary conditions using flags:
-% 0 = inactive, 1 = active, -1 = dirichlet_x, -2 = dirichlet_y
-node_flags = int32(zeros((Nx+1)*(Ny+1),1));
+% Create boundary condition vectors
+% bc_x: 0 = free in x-direction, 1 = constrained in x-direction  
+% bc_y: 0 = free in y-direction, 1 = constrained in y-direction
+bc_x = int32(zeros((Nx+1)*(Ny+1),1));
+bc_y = int32(zeros((Nx+1)*(Ny+1),1));
 
-% Mark bottom boundary nodes (y = 0) as Dirichlet for y-direction only
+% Mark bottom boundary nodes (y = 0) as constrained in y-direction
 y_boundary = 0; 
-node_flags(Yg(:)==y_boundary) = int32(-2);
+bc_y(Yg(:)==y_boundary) = int32(1);
 
 
 DATA=struct("num_particles",NP,...
@@ -187,7 +189,8 @@ DATA=struct("num_particles",NP,...
                 "hy",hy...
                 ),...
             "node_info", struct(...
-                "node_flags", node_flags...
+                "bc_x", bc_x,...
+                "bc_y", bc_y...
                 ),...
             "grid_vars", struct(...
                     "x_g", Xg(:),...

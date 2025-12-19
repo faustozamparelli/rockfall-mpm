@@ -105,6 +105,10 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
             f_ext[dof_y] = 0.0;  // Dirichlet/inactive DOF: prescribed value = 0
         }
     }
+ 
+    /*for (int i = 0; i < f_ext.size(); ++i) {
+       std::cout << "f_ext[" << i << "] = " << f_ext[i] << std::endl;
+    }*/
     
     return f_ext;
 }
@@ -150,96 +154,92 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     return D_matrices;
 }
 
-// Function to compute DOF mapping with Dirichlet boundary conditions
 std::tuple<std::vector<idx_t>, std::vector<idx_t>, idx_t> 
-ElasticityAssembler::compute_dof_mapping(particles_t& p, 
-                                          const std::map<std::string, std::vector<int>>& node_info) {
-    
+ElasticityAssembler::compute_dof_mapping(
+    particles_t& p, 
+    const std::map<std::string, std::vector<int>>& node_info)
+{
     idx_t num_nodes = p.grid.num_global_nodes();
-    
-    // Get pre-computed node flags from node_info
-    const auto& node_flags = node_info.at("node_flags");
-    
-    // Step 1: Classify nodes : 0=inactive, 1=active, -1=dirichlet_x, -2=dirichlet_y
-    std::vector<int> node_type(num_nodes, 0);  // Initialize all nodes as inactive (0)
-    
-    // First identify active nodes (nodes with particles)
+
+
+    Eigen::ArrayXi is_dirichlet_x(num_nodes);
+    Eigen::ArrayXi is_dirichlet_y(num_nodes);
+    Eigen::ArrayXi is_active(num_nodes);
+
+    is_dirichlet_x.setZero();
+    is_dirichlet_y.setZero();
+    is_active.setZero();
+
+    const auto& bc_x = node_info.at("bc_x");
+    const auto& bc_y = node_info.at("bc_y");
+
+    for (idx_t i = 0; i < num_nodes; ++i) {
+        is_dirichlet_x(i) = bc_x[i];
+        is_dirichlet_y(i) = bc_y[i];
+    }
+
+   // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
-            idx_t global_node = icell.gt(inode);
-            
-            // Check pre-computed flag for this node
-            int flag = node_flags[global_node];
-            
-            if (flag == -1) {
-                node_type[global_node] = -1;  // Dirichlet x
-            } else if (flag == -2) {
-                node_type[global_node] = -2;  // Dirichlet y  
-            } else if (node_type[global_node] == 0) {
-                node_type[global_node] = 1;   // Active (only if not already marked as Dirichlet)
-            }
+            idx_t gnode = icell.gt(inode);
+            is_active(gnode) = 1;
         }
     }
-    
-    // Step 2: Count DOFs in each category 
-    idx_t num_active_x = 0, num_active_y = 0;
-    idx_t num_dirichlet_x = 0, num_dirichlet_y = 0;
-    idx_t num_inactive_x = 0, num_inactive_y = 0;
-    
-    for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        if (node_type[inode] == 1) {  // Active node (both x and y are free)
-            num_active_x++;
-            num_active_y++;
-        } else if (node_type[inode] == -1) {  // Dirichlet in x-direction only
-            num_dirichlet_x++;
-            num_active_y++;  // y is still free
-        } else if (node_type[inode] == -2) {  // Dirichlet in y-direction only  
-            num_active_x++;  // x is still free
-            num_dirichlet_y++;
-        } else {  // Inactive node (both x and y are inactive)
-            num_inactive_x++;
-            num_inactive_y++;
-        }
+
+   // Logical masks
+    Eigen::ArrayXi active_x = ((is_active == 1) && (is_dirichlet_x == 0)).cast<int>();
+    Eigen::ArrayXi active_y = ((is_active == 1) && (is_dirichlet_y == 0)).cast<int>();
+    Eigen::ArrayXi dirichlet_x =  ((is_active == 1) && (is_dirichlet_x == 1)).cast<int>();
+    Eigen::ArrayXi dirichlet_y =  ((is_active == 1) && (is_dirichlet_y == 1)).cast<int>();
+    Eigen::ArrayXi inactive = ((is_active == 0)).cast<int>();
+
+
+    // Count DOFs 
+    idx_t num_active_x    = active_x.count();
+    idx_t num_active_y    = active_y.count();
+    idx_t num_dirichlet_x = dirichlet_x.count();
+    idx_t num_dirichlet_y = dirichlet_y.count();
+    idx_t num_inactive    = inactive.count();
+    idx_t num_active = num_active_x + num_active_y;
+
+    idx_t start_active_x    = 0;
+    idx_t start_active_y    = start_active_x    + num_active_x;
+    idx_t start_dirichlet_x = start_active_y    + num_active_y;
+    idx_t start_dirichlet_y = start_dirichlet_x + num_dirichlet_x;
+    idx_t start_inactive  = start_dirichlet_y + num_dirichlet_y;
+
+    // Build DOF mapping
+    std::vector<idx_t> node_to_dof_x(num_nodes);
+    std::vector<idx_t> node_to_dof_y(num_nodes);
+
+    idx_t a_idx = start_active_x;
+    idx_t a_idy = start_active_y;
+    idx_t d_idx = start_dirichlet_x;
+    idx_t d_idy = start_dirichlet_y;
+    idx_t i_id = start_inactive;
+
+    for (idx_t i = 0; i < num_nodes; ++i) {
+        // x DOF
+        if (active_x(i))
+            node_to_dof_x[i] = a_idx++;
+        else if (dirichlet_x(i))
+            node_to_dof_x[i] = d_idx++;
+        else
+            node_to_dof_x[i] = i_id++;
+
+        // y DOF
+        if (active_y(i))
+            node_to_dof_y[i] = a_idy++;
+        else if (dirichlet_y(i))
+            node_to_dof_y[i] = d_idy++;
+        else
+            node_to_dof_y[i] = i_id++;
     }
-    
-    idx_t num_active = num_active_x + num_active_y;  // Total active DOFs
-    idx_t num_dirichlet = num_dirichlet_x + num_dirichlet_y;  // Total Dirichlet DOFs
-    idx_t num_inactive = num_inactive_x + num_inactive_y;  // Total inactive DOFs
-    
-    // Step 3: Create DOF mapping with ordering: [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-    std::vector<idx_t> node_to_dof_x(num_nodes), node_to_dof_y(num_nodes);
-    idx_t active_x_idx = 0, active_y_idx = num_active_x;  // Start y after x block
-    idx_t dirichlet_x_idx = num_active, dirichlet_y_idx = num_active + num_dirichlet_x;
-    idx_t inactive_x_idx = num_active + num_dirichlet, inactive_y_idx = num_active + num_dirichlet + num_inactive_x;
-    
-    for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        if (node_type[inode] == 1) {  // Active node (both DOFs are active)
-            node_to_dof_x[inode] = active_x_idx++;
-            node_to_dof_y[inode] = active_y_idx++;
-        } 
-        else if (node_type[inode] == -1) {  // Dirichlet in x-direction only
-            node_to_dof_x[inode] = dirichlet_x_idx++;  // x is constrained
-            node_to_dof_y[inode] = active_y_idx++;     // y is free
-        }
-        else if (node_type[inode] == -2) {  // Dirichlet in y-direction only
-            node_to_dof_x[inode] = active_x_idx++;     // x is free 
-            node_to_dof_y[inode] = dirichlet_y_idx++;  // y is constrained
-        } 
-        else {  // Inactive node (both DOFs are inactive)
-            node_to_dof_x[inode] = inactive_x_idx++;
-            node_to_dof_y[inode] = inactive_y_idx++;
-        }
-    }
-    
-    std::cout << "DOF ordering: [active_x(" << num_active_x << "), active_y(" << num_active_y 
-              << "), dirichlet_x(" << num_dirichlet_x << "), dirichlet_y(" << num_dirichlet_y
-              << "), inactive_x(" << num_inactive_x << "), inactive_y(" << num_inactive_y << ")]" << std::endl;
-    std::cout << "Total: active(" << num_active << "), dirichlet(" << num_dirichlet 
-              << "), inactive(" << num_inactive << ")" << std::endl;
-    
+
     return std::make_tuple(node_to_dof_x, node_to_dof_y, num_active);
 }
+
 
 // Function to assemble global stiffness matrix
 Eigen::SparseMatrix<double> 
