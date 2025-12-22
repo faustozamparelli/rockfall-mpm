@@ -79,13 +79,10 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     // Step 2: Use p2g kernel to map particle external forces to grid nodes
     p.p2g(grid_vars, {"f_ext_x_p", "f_ext_y_p"}, {"f_ext_x_g", "f_ext_y_g"});
     
-    // Step 3: Initialize external force vector with correct DOF ordering
+   
     idx_t num_nodes = p.grid.num_global_nodes();
-    idx_t matrix_size = 2 * num_nodes;  
-    Eigen::VectorXd f_ext(matrix_size);
-    f_ext.setZero();
     
-    // Step 4: Map grid forces to global DOF ordering
+    // Step 3: Map grid forces to global DOF ordering
     const auto& f_ext_x_g = grid_vars["f_ext_x_g"];
     const auto& f_ext_y_g = grid_vars["f_ext_y_g"];
 
@@ -93,6 +90,9 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
     idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
     idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
+    Eigen::VectorXd f_ext(ndofs_x+ndofs_y+ndir_x+ndir_y);
+    f_ext.setZero();
 
     for (idx_t inode = 0; inode < num_nodes; ++inode) {
         idx_t dof_x = pivot_x[inode];
@@ -210,7 +210,7 @@ ElasticityAssembler::compute_dof_mapping(
 
 
 // Function to assemble global stiffness matrix
-Eigen::SparseMatrix<double> 
+std::tuple<Eigen::SparseMatrix<double>, Eigen::VectorXd> 
 ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
@@ -221,8 +221,10 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     idx_t num_nodes = p.grid.num_global_nodes();
     idx_t matrix_size = 2 * num_nodes;  // 2D problem: 2 DOFs per node
     
-    std::vector<Eigen::Triplet<double>> triplets;
-    triplets.reserve(p.num_particles * 64); 
+    std::vector<Eigen::Triplet<double>> mat_triplets;
+    std::vector<Eigen::Triplet<double>> vec_triplets;
+    mat_triplets.reserve(p.num_particles * 64);
+    vec_triplets.reserve(p.num_particles * 64);
 
     idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
     idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
@@ -251,9 +253,9 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                     K_ij_xx*= volume_p;
 
                     if (x_jdof > 0) {
-                        triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
+                        mat_triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
                     } else {
-                        triplets.emplace_back(x_idof - 1, ndofs_x + ndofs_y - x_jdof - 1, K_ij_xx);
+                        vec_triplets.emplace_back(x_idof - 1, 0, K_ij_xx);
                     }
 
                     double K_ij_xy= B_matrices[ip][inode].B.col(0).transpose() * 
@@ -262,14 +264,14 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                     K_ij_xy*= volume_p;
 
                     if (y_jdof > 0) {
-                        triplets.emplace_back(x_idof - 1, y_jdof - 1, K_ij_xy);
+                        mat_triplets.emplace_back(x_idof - 1, ndofs_x + y_jdof - 1, K_ij_xy);
                     } else {
-                        triplets.emplace_back(x_idof - 1, ndofs_x + ndofs_y + ndir_x - y_jdof - 1, K_ij_xy);
+                        vec_triplets.emplace_back(x_idof - 1, 0, K_ij_xy);
                     }
 
                 }
             } else {
-                triplets.emplace_back(ndofs_x - x_idof - 1, ndofs_x - x_idof - 1, 1.0);
+                mat_triplets.emplace_back(ndofs_x - x_idof - 1, ndofs_x - x_idof - 1, 1.0);
             }
 
             idx_t y_idof = pivot_y[inode];
@@ -285,9 +287,9 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                                 B_matrices[ip][jnode].B.col(0);
                     K_ij_yx*= volume_p;
                     if (x_jdof > 0) {
-                        triplets.emplace_back(ndofs_x + y_idof - 1, x_jdof - 1, K_ij_yx);
+                        mat_triplets.emplace_back(ndofs_x + y_idof - 1, x_jdof - 1, K_ij_yx);
                     } else {
-                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + ndofs_y - x_jdof - 1, K_ij_yx);
+                        vec_triplets.emplace_back(ndofs_x + y_idof - 1, 0, K_ij_yx);
                     }
 
                     double K_ij_yy= B_matrices[ip][inode].B.col(1).transpose() * 
@@ -295,15 +297,15 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                                 B_matrices[ip][jnode].B.col(1);
                     K_ij_yy*= volume_p;
                     if (y_jdof > 0) {
-                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + y_jdof - 1, K_ij_yy);
+                        mat_triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + y_jdof - 1, K_ij_yy);
                     } else {
-                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + ndofs_y + ndir_x - y_jdof - 1, K_ij_yy);
+                        vec_triplets.emplace_back(ndofs_x + y_idof - 1, 0, K_ij_yy);
                     }
 
                 }
 
             } else {
-                triplets.emplace_back(ndofs_x + ndofs_y + ndir_x - y_idof - 1, 
+                mat_triplets.emplace_back(ndofs_x + ndofs_y + ndir_x - y_idof - 1, 
                                       ndofs_x + ndofs_y + ndir_x - y_idof - 1, 1.0);
             }
 
@@ -312,9 +314,11 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(matrix_size, matrix_size);
-    K_global.setFromTriplets(triplets.begin(), triplets.end());
-    
-    return K_global;
+    Eigen::SparseMatrix<double> bc_vector(matrix_size, 1);
+    K_global.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
+    bc_vector.setFromTriplets(vec_triplets.begin(), vec_triplets.end());
+    Eigen::VectorXd bc_vect= Eigen::VectorXd(bc_vector);
+    return std::make_tuple(K_global, bc_vect);
 }
 
 // Function to compute strain increments at particles from displacement increments on grid

@@ -184,9 +184,10 @@ int main() {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
                     
                     // Assemble stiffness matrix
-                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, 
+                    auto [K_global, bc_vector] = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
                                                                                 pivot_x, pivot_y);
                    
+                    res_u=res_u - bc_vector;
                     // Export K_global and res_u for MATLAB after each inner iteration
                     LinearSolver::matlab_export(K_global, res_u, dataDir, "time" + std::to_string(time_it) + "_int" + std::to_string(int_it));
                                                                                 // Solve linear system K * du = res_u

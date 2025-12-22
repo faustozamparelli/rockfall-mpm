@@ -42,21 +42,20 @@ public:
     Eigen::VectorXd assemble_global_force_vector(
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars,
-        const std::vector<idx_t>& node_to_dof_x,
-        const std::vector<idx_t>& node_to_dof_y);
+        const std::vector<idx_t>& pivot_x,
+        const std::vector<idx_t>& pivot_y);
 
     // Computes constitutive matrices for all particles
     std::vector<Eigen::Matrix3d> compute_constitutive_matrices(particles_t& p, 
                                                                bool is_plane_stress = true);
 
     // Assembles the global stiffness matrix using DOF mapping
-    Eigen::SparseMatrix<double> 
-    assemble_global_stiffness_matrix(
+    std::tuple<Eigen::SparseMatrix<double>, Eigen::VectorXd> assemble_global_stiffness_matrix(
         particles_t& p,
         const std::vector<std::vector<BMatrix>>& B_matrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,
-        const std::vector<idx_t>& node_to_dof_x,
-        const std::vector<idx_t>& node_to_dof_y);
+        const std::vector<idx_t>& pivot_x,
+        const std::vector<idx_t>& pivot_y);
 
     // Computes strain increments at particles from displacement increments
     std::vector<Eigen::Vector3d> compute_strain_increments(
