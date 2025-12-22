@@ -2,22 +2,22 @@
 clear all
 
 % particle data
-L=1;
-min_x=0.2; max_x=0.2+L;
+L=0.9;
+min_x=0.3; max_x=0.3+L;
 min_y=0.001; max_y=0.0+L;
 % Number of Gauss points per cell (ngauss x ngauss points per cell)
 ngauss = 2;
 
 % Grid properties - extended beyond material domain
 grid_min_x = 0.0;     % Start grid before material (material starts at 0.2)
-grid_max_x = 1.4;     % Extend grid beyond material (material ends at 1.2)  
+grid_max_x = 1.5;     % Extend grid beyond material (material ends at 1.2)  
 grid_min_y = 0.0;     % Start grid at bottom (material starts at 0.001)
-grid_max_y = 1.4;     % Extend grid above material (material ends at 1.001)
+grid_max_y = 1.5;     % Extend grid above material (material ends at 1.001)
 
 Lg_x = grid_max_x - grid_min_x;  % Grid width
 Lg_y = grid_max_y - grid_min_y;  % Grid height
-Nx = 14;  % More cells to cover larger domain
-Ny = 14;  % More cells to cover larger domain
+Nx = 5;  % More cells to cover larger domain
+Ny = 5;  % More cells to cover larger domain
 hx = Lg_x / Nx;
 hy = Lg_y / Ny;
 
@@ -29,8 +29,8 @@ mat_points = [];
 gauss_weights = [];
 
 % Only place material points within the material domain
-material_Nx = 10;  % Material discretization (not grid discretization)
-material_Ny = 10;
+material_Nx = 3;  % Material discretization (not grid discretization)
+material_Ny = 3;
 
 for i = 1:material_Nx
     for j = 1:material_Ny

@@ -141,7 +141,16 @@ int main() {
         auto B_matrices = EL_assembler.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
         
         // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-        auto [node_to_dof_x, node_to_dof_y, num_active] = EL_assembler.compute_dof_mapping(ptcls, node_info);
+        auto [pivot_x, pivot_y] = EL_assembler.compute_dof_mapping(ptcls, node_info);
+        // Print pivot_x and pivot_y to a file as a nicely aligned table
+        std::ofstream pivots_out("pivot_table.txt");
+        pivots_out << std::left << std::setw(8) << "Node" << std::setw(12) << "pivot_x" << std::setw(12) << "pivot_y" << "\n";
+        for (size_t i = 0; i < pivot_x.size(); ++i) {
+            pivots_out << std::left << std::setw(8) << i
+                       << std::setw(12) << pivot_x[i]
+                       << std::setw(12) << pivot_y[i] << "\n";
+        }
+        pivots_out.close();
         
         // 5) compute constitutive matrices for all particles      
         auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
@@ -163,9 +172,8 @@ int main() {
             // Elasticity inner loop
             if (is_elasticity) {
                 // Assemble external force vector
-                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, 
-                                                                    node_to_dof_x, node_to_dof_y, num_active);
-                
+                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, pivot_x, pivot_y);
+
                 // Initialize internal forces to zero for first iteration
                 Eigen::VectorXd res_u = f_ext;
                 
@@ -177,9 +185,11 @@ int main() {
                     
                     // Assemble stiffness matrix
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, 
-                                                                                node_to_dof_x, node_to_dof_y, num_active);
+                                                                                pivot_x, pivot_y);
                    
-                    // Solve linear system K * du = res_u
+                    // Export K_global and res_u for MATLAB after each inner iteration
+                    LinearSolver::matlab_export(K_global, res_u, dataDir, "time" + std::to_string(time_it) + "_int" + std::to_string(int_it));
+                                                                                // Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
                     for (int i = 0; i < du.size(); ++i) {
                         std::cout << "du[" << i << "] = " << du[i] << std::endl;
@@ -190,7 +200,7 @@ int main() {
 
                     // compute strain increments at particles
                     auto d_eps_p = EL_assembler.compute_strain_increments(ptcls, B_matrices, du, 
-                                                                        node_to_dof_x, node_to_dof_y);
+                                                                        pivot_x, pivot_y);
                     
                     // Update particle strains and compute stress from strain
                     for (size_t p = 0; p < ptcls.num_particles; ++p) {
@@ -200,7 +210,7 @@ int main() {
                     
                     // Compute internal forces from particle stresses
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
-                                                               node_to_dof_x, node_to_dof_y);
+                                                               pivot_x, pivot_y);
                     // Compute residual
                     res_u = f_ext - f_int;
                     
@@ -213,7 +223,7 @@ int main() {
                         break;
                     }
 
-                }       
+                } // <-- This closes the inner iteration loop
             }
             
             // TODO: phase field update             
@@ -221,8 +231,8 @@ int main() {
         
         // Store grid displacements in grid_vars for p2g transfer
         for (size_t i = 0; i < num_nodes; ++i) {
-            grid_vars["ux"][i] = u(node_to_dof_x[i]);
-            grid_vars["uy"][i] = u(node_to_dof_y[i]);
+            grid_vars["ux"][i] = u(pivot_x[i]);
+            grid_vars["uy"][i] = u(pivot_y[i]);
         }
         
         // Particle-to-grid (p2g) transfer: compute displacement at particles

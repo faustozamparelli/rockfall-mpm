@@ -2,6 +2,7 @@
 #include <iostream>
 #include <cmath>
 #include <vector>
+#include <algorithm> 
 #include <map>
 #include <tuple>
 
@@ -49,10 +50,10 @@ std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
 Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     particles_t& p,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const std::vector<idx_t>& node_to_dof_x,
-    const std::vector<idx_t>& node_to_dof_y,
-    idx_t num_active) {
+    const std::vector<idx_t>& pivot_x,
+    const std::vector<idx_t>& pivot_y) {
     
+        idx_t num_active=0;
     // Step 1: Compute external forces at particle level
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle properties
@@ -87,29 +88,40 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     // Step 4: Map grid forces to global DOF ordering
     const auto& f_ext_x_g = grid_vars["f_ext_x_g"];
     const auto& f_ext_y_g = grid_vars["f_ext_y_g"];
-    
+
+    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
     for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        idx_t dof_x = node_to_dof_x[inode];
-        idx_t dof_y = node_to_dof_y[inode];
+        idx_t dof_x = pivot_x[inode];
+        idx_t dof_y = pivot_y[inode];
+
+        if (dof_x == 0 && dof_y == 0) {
+            continue; // Inactive node, skip
+        } 
         
-        // Apply forces for active DOFs, zero forces for Dirichlet/inactive DOFs
-        if (dof_x < num_active) {
-            f_ext[dof_x] = f_ext_x_g[inode];  // Active DOF
+        // Apply forces for active DOFs, zero forces for Dirichlet nodes
+        if (dof_x > 0) {
+            f_ext[dof_x-1] = f_ext_x_g[inode];  // Active DOF
         } else {
-            f_ext[dof_x] = 0.0;  // Dirichlet/inactive DOF: prescribed value = 0
+            f_ext[ndofs_x+ndofs_y-dof_x-1] = 0.0;  // Dirichlet node
         }
-        
-        if (dof_y < num_active) {
-            f_ext[dof_y] = f_ext_y_g[inode];  // Active DOF  
+
+        if (dof_y > 0) {
+            f_ext[ndofs_x + dof_y-1] = f_ext_y_g[inode];  // Active DOF
         } else {
-            f_ext[dof_y] = 0.0;  // Dirichlet/inactive DOF: prescribed value = 0
+            f_ext[ndofs_x + ndofs_y + ndir_x - dof_y-1] = 0.0;  // Dirichlet node
         }
+
+        /*for (int i = 0; i < f_ext.size(); ++i) {
+            if (f_ext[i] != 0.0) {
+                std::cout << "f_ext[" << i << "] = " << f_ext[i] << std::endl;
+            }
+        }*/
     }
- 
-    /*for (int i = 0; i < f_ext.size(); ++i) {
-       std::cout << "f_ext[" << i << "] = " << f_ext[i] << std::endl;
-    }*/
-    
+
     return f_ext;
 }
 
@@ -154,90 +166,46 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     return D_matrices;
 }
 
-std::tuple<std::vector<idx_t>, std::vector<idx_t>, idx_t> 
+std::tuple<std::vector<idx_t>, std::vector<idx_t>> 
 ElasticityAssembler::compute_dof_mapping(
     particles_t& p, 
     const std::map<std::string, std::vector<int>>& node_info)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
 
-
-    Eigen::ArrayXi is_dirichlet_x(num_nodes);
-    Eigen::ArrayXi is_dirichlet_y(num_nodes);
-    Eigen::ArrayXi is_active(num_nodes);
-
-    is_dirichlet_x.setZero();
-    is_dirichlet_y.setZero();
-    is_active.setZero();
+    std::vector<idx_t> pivot_x(num_nodes, 0);
+    std::vector<idx_t> pivot_y(num_nodes, 0);
 
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
 
-    for (idx_t i = 0; i < num_nodes; ++i) {
-        is_dirichlet_x(i) = bc_x[i];
-        is_dirichlet_y(i) = bc_y[i];
-    }
+    idx_t ndof_x=0;
+    idx_t ndof_y=0;
+    idx_t ndir_x=0;
+    idx_t ndir_y=0;
 
    // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
-            is_active(gnode) = 1;
+            if (pivot_x[gnode] != 0 && pivot_y[gnode] != 0) {
+                continue; // already processed
+            }
+            if (bc_x[gnode] == 1) {
+                pivot_x[gnode] = -(++ndir_x); // Dirichlet node: negative value
+            } else if (bc_x[gnode] == 0) {
+                pivot_x[gnode] = ++ndof_x;
+            } // else: leave as NaN (inactive)
+            if (bc_y[gnode] == 1) {
+                pivot_y[gnode] = -(++ndir_y); // Dirichlet node: negative value
+            } else if (bc_y[gnode] == 0) {
+                pivot_y[gnode] = ++ndof_y;
+            } // else: leave as inactive
         }
     }
 
-   // Logical masks
-    Eigen::ArrayXi active_x = ((is_active == 1) && (is_dirichlet_x == 0)).cast<int>();
-    Eigen::ArrayXi active_y = ((is_active == 1) && (is_dirichlet_y == 0)).cast<int>();
-    Eigen::ArrayXi dirichlet_x =  ((is_active == 1) && (is_dirichlet_x == 1)).cast<int>();
-    Eigen::ArrayXi dirichlet_y =  ((is_active == 1) && (is_dirichlet_y == 1)).cast<int>();
-    Eigen::ArrayXi inactive = ((is_active == 0)).cast<int>();
-
-
-    // Count DOFs 
-    idx_t num_active_x    = active_x.count();
-    idx_t num_active_y    = active_y.count();
-    idx_t num_dirichlet_x = dirichlet_x.count();
-    idx_t num_dirichlet_y = dirichlet_y.count();
-    idx_t num_inactive    = inactive.count();
-    idx_t num_active = num_active_x + num_active_y;
-
-    idx_t start_active_x    = 0;
-    idx_t start_active_y    = start_active_x    + num_active_x;
-    idx_t start_dirichlet_x = start_active_y    + num_active_y;
-    idx_t start_dirichlet_y = start_dirichlet_x + num_dirichlet_x;
-    idx_t start_inactive  = start_dirichlet_y + num_dirichlet_y;
-
-    // Build DOF mapping
-    std::vector<idx_t> node_to_dof_x(num_nodes);
-    std::vector<idx_t> node_to_dof_y(num_nodes);
-
-    idx_t a_idx = start_active_x;
-    idx_t a_idy = start_active_y;
-    idx_t d_idx = start_dirichlet_x;
-    idx_t d_idy = start_dirichlet_y;
-    idx_t i_id = start_inactive;
-
-    for (idx_t i = 0; i < num_nodes; ++i) {
-        // x DOF
-        if (active_x(i))
-            node_to_dof_x[i] = a_idx++;
-        else if (dirichlet_x(i))
-            node_to_dof_x[i] = d_idx++;
-        else
-            node_to_dof_x[i] = i_id++;
-
-        // y DOF
-        if (active_y(i))
-            node_to_dof_y[i] = a_idy++;
-        else if (dirichlet_y(i))
-            node_to_dof_y[i] = d_idy++;
-        else
-            node_to_dof_y[i] = i_id++;
-    }
-
-    return std::make_tuple(node_to_dof_x, node_to_dof_y, num_active);
+    return std::make_tuple(pivot_x, pivot_y);
 }
 
 
@@ -247,17 +215,20 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
-    const std::vector<idx_t>& node_to_dof_x,
-    const std::vector<idx_t>& node_to_dof_y,
-    idx_t num_active) {
+    const std::vector<idx_t>& pivot_x,
+    const std::vector<idx_t>& pivot_y) {
     
     idx_t num_nodes = p.grid.num_global_nodes();
-    idx_t num_inactive = num_nodes - num_active;
     idx_t matrix_size = 2 * num_nodes;  // 2D problem: 2 DOFs per node
     
     std::vector<Eigen::Triplet<double>> triplets;
-    triplets.reserve(2 * num_inactive + p.num_particles * 16); 
-    
+    triplets.reserve(p.num_particles * 64); 
+
+    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
     // Step 3: Add stiffness contributions for active nodes only
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         auto icell = p.grid[p.ptcl_to_grd[ip]];
@@ -266,62 +237,76 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
         // Compute element stiffness matrix contributions
         for (int i = 0; i < 4; ++i) {
             idx_t inode = icell.gt(i);
-            for (int j = 0; j < 4; ++j) {
-                idx_t jnode = icell.gt(j);
-                
-                // Compute local 2x2 stiffness matrix block K_ij = B_i^T * D * B_j * V_p
-                Eigen::Matrix2d K_ij;
-                
-                // K_xx: 
-                K_ij(0,0) = B_matrices[ip][inode].B.col(0).transpose() * 
-                           D_matrices[ip] * 
-                           B_matrices[ip][jnode].B.col(0);
-                           
-                // K_xy: 
-                K_ij(0,1) = B_matrices[ip][inode].B.col(0).transpose() * 
-                           D_matrices[ip] * 
-                           B_matrices[ip][jnode].B.col(1);
-                           
-                // K_yx: 
-                K_ij(1,0) = B_matrices[ip][inode].B.col(1).transpose() * 
-                           D_matrices[ip] * 
-                           B_matrices[ip][jnode].B.col(0);
-                           
-                // K_yy:
-                K_ij(1,1) = B_matrices[ip][inode].B.col(1).transpose() * 
-                           D_matrices[ip] * 
-                           B_matrices[ip][jnode].B.col(1);
-                
-                // Scale by particle volume
-                K_ij *= volume_p;
-                
-                // Add stiffness contributions using the new DOF mapping
-                idx_t global_i_x = node_to_dof_x[inode];  
-                idx_t global_i_y = node_to_dof_y[inode];  
-                idx_t global_j_x = node_to_dof_x[jnode];  
-                idx_t global_j_y = node_to_dof_y[jnode];  
-                
-                triplets.emplace_back(global_i_x, global_j_x, K_ij(0,0)); // K_xx
-                triplets.emplace_back(global_i_x, global_j_y, K_ij(0,1)); // K_xy
-                triplets.emplace_back(global_i_y, global_j_x, K_ij(1,0)); // K_yx
-                triplets.emplace_back(global_i_y, global_j_y, K_ij(1,1)); // K_yy
+
+            idx_t x_idof = pivot_x[inode];
+            if (x_idof > 0) {
+                for (int j=0; j<4; ++j){
+                    idx_t jnode = icell.gt(j);
+                    idx_t x_jdof = pivot_x[jnode];
+                    idx_t y_jdof = pivot_y[jnode];
+
+                    double K_ij_xx= B_matrices[ip][inode].B.col(0).transpose() * 
+                                D_matrices[ip] * 
+                                B_matrices[ip][jnode].B.col(0);
+                    K_ij_xx*= volume_p;
+
+                    if (x_jdof > 0) {
+                        triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
+                    } else {
+                        triplets.emplace_back(x_idof - 1, ndofs_x + ndofs_y - x_jdof - 1, K_ij_xx);
+                    }
+
+                    double K_ij_xy= B_matrices[ip][inode].B.col(0).transpose() * 
+                                D_matrices[ip] * 
+                                B_matrices[ip][jnode].B.col(1);
+                    K_ij_xy*= volume_p;
+
+                    if (y_jdof > 0) {
+                        triplets.emplace_back(x_idof - 1, y_jdof - 1, K_ij_xy);
+                    } else {
+                        triplets.emplace_back(x_idof - 1, ndofs_x + ndofs_y + ndir_x - y_jdof - 1, K_ij_xy);
+                    }
+
+                }
+            } else {
+                triplets.emplace_back(ndofs_x - x_idof - 1, ndofs_x - x_idof - 1, 1.0);
             }
-        }
-    }
-    
-    // Step 4: Add identity equations for Dirichlet and inactive DOFs
-    for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        idx_t dof_x = node_to_dof_x[inode];
-        idx_t dof_y = node_to_dof_y[inode];
-        
-        // Apply identity equations for Dirichlet and inactive DOFs
-        if (dof_x >= num_active) {
-            // This is a Dirichlet or inactive DOF - apply identity equation
-            triplets.emplace_back(dof_x, dof_x, 1.0); // Identity: u_x = 0
-        }
-        if (dof_y >= num_active) {
-            // This is a Dirichlet or inactive DOF - apply identity equation  
-            triplets.emplace_back(dof_y, dof_y, 1.0); // Identity: u_y = 0
+
+            idx_t y_idof = pivot_y[inode];
+
+            if (y_idof > 0) {
+                for (int j=0; j<4; ++j){
+                    idx_t jnode = icell.gt(j);
+                    idx_t x_jdof = pivot_x[jnode];
+                    idx_t y_jdof = pivot_y[jnode];
+
+                    double K_ij_yx= B_matrices[ip][inode].B.col(1).transpose() * 
+                                D_matrices[ip] * 
+                                B_matrices[ip][jnode].B.col(0);
+                    K_ij_yx*= volume_p;
+                    if (x_jdof > 0) {
+                        triplets.emplace_back(ndofs_x + y_idof - 1, x_jdof - 1, K_ij_yx);
+                    } else {
+                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + ndofs_y - x_jdof - 1, K_ij_yx);
+                    }
+
+                    double K_ij_yy= B_matrices[ip][inode].B.col(1).transpose() * 
+                                D_matrices[ip] * 
+                                B_matrices[ip][jnode].B.col(1);
+                    K_ij_yy*= volume_p;
+                    if (y_jdof > 0) {
+                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + y_jdof - 1, K_ij_yy);
+                    } else {
+                        triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + ndofs_y + ndir_x - y_jdof - 1, K_ij_yy);
+                    }
+
+                }
+
+            } else {
+                triplets.emplace_back(ndofs_x + ndofs_y + ndir_x - y_idof - 1, 
+                                      ndofs_x + ndofs_y + ndir_x - y_idof - 1, 1.0);
+            }
+
         }
     }
     

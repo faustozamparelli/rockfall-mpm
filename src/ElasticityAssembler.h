@@ -34,8 +34,8 @@ public:
                                              const std::map<std::string, std::vector<double>>& grid_vars,
                                             const double Nnodes);
     
-    // Computes the DOF mapping for blocked ordering [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-    std::tuple<std::vector<idx_t>, std::vector<idx_t>, idx_t> 
+    // Computes the DOF mapping
+    std::tuple<std::vector<idx_t>, std::vector<idx_t>> 
     compute_dof_mapping(particles_t& p, const std::map<std::string, std::vector<int>>& node_info);
     
     // Assembles global external force vector in blocked DOF ordering
@@ -43,8 +43,7 @@ public:
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars,
         const std::vector<idx_t>& node_to_dof_x,
-        const std::vector<idx_t>& node_to_dof_y,
-        idx_t num_active);
+        const std::vector<idx_t>& node_to_dof_y);
 
     // Computes constitutive matrices for all particles
     std::vector<Eigen::Matrix3d> compute_constitutive_matrices(particles_t& p, 
@@ -57,8 +56,7 @@ public:
         const std::vector<std::vector<BMatrix>>& B_matrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,
         const std::vector<idx_t>& node_to_dof_x,
-        const std::vector<idx_t>& node_to_dof_y,
-        idx_t num_active);
+        const std::vector<idx_t>& node_to_dof_y);
 
     // Computes strain increments at particles from displacement increments
     std::vector<Eigen::Vector3d> compute_strain_increments(
