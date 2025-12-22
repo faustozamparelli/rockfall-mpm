@@ -55,9 +55,6 @@ public :
     //update particles positions
     x[n] += ux[n];
     y[n] += uy[n];
-      
-    // Apply boundary conditions (inelastic bottom wall)
-    y[n] = std::max (0.001, y[n]);
   } 
 
 };
@@ -100,7 +97,7 @@ int main() {
     // Set number of iterations
     int N_time_it{3};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
-    int N_int_it{3};   // Number of inner iterations for displacement solver
+    int N_int_it{1};   // Number of inner iterations for displacement solver
 
     std::vector<double> res_u;
 
@@ -151,11 +148,17 @@ int main() {
                        << std::setw(12) << pivot_y[i] << "\n";
         }
         pivots_out.close();
-        
-        // 5) compute constitutive matrices for all particles      
+         idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+         idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+         idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+         idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
+         idx_t matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
+
+        // 5) compute constitutive matrices for all particles
         auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
 
-        Eigen::VectorXd u = Eigen::VectorXd::Zero(num_nodes * 2); // initialize displacement
+        Eigen::VectorXd u = Eigen::VectorXd::Zero(matrix_size); // initialize displacement
 
         // Phase field outer loop
         int max_ext_it = is_phase_field ? N_ext_it : 1;
@@ -175,7 +178,7 @@ int main() {
                 auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, pivot_x, pivot_y);
 
                 // Initialize internal forces to zero for first iteration
-                Eigen::VectorXd res_u = f_ext;
+                Eigen::VectorXd res_u = -f_ext;
                 
                 // Convergence tolerance
                 double tol = 1e-8;
@@ -187,7 +190,15 @@ int main() {
                     auto [K_global, bc_vector] = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
                                                                                 pivot_x, pivot_y);
                    
+                    // Print values of bc_vector
+                    std::cout << "bc_vector values:" << std::endl;
+                    for (int i = 0; i < bc_vector.size(); ++i) {
+                        std::cout << "bc_vector[" << i << "] = " << bc_vector[i] << std::endl;
+                    }
+
+                    // Modify residual to account for boundary conditions
                     res_u=res_u - bc_vector;
+                    
                     // Export K_global and res_u for MATLAB after each inner iteration
                     LinearSolver::matlab_export(K_global, res_u, dataDir, "time" + std::to_string(time_it) + "_int" + std::to_string(int_it));
                                                                                 // Solve linear system K * du = res_u
@@ -213,8 +224,8 @@ int main() {
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
                                                                pivot_x, pivot_y);
                     // Compute residual
-                    res_u = f_ext - f_int;
-                    
+                    res_u = f_int - f_ext;
+
                     // Check convergence
                     double res_norm = res_u.norm();  // L2 norm
                     std::cout << "  Residual norm: " << res_norm << std::endl;
@@ -224,17 +235,44 @@ int main() {
                         break;
                     }
 
-                } // <-- This closes the inner iteration loop
+                } 
             }
             
             // TODO: phase field update             
         }
         
+
         // Store grid displacements in grid_vars for p2g transfer
+        idx_t pos_x, pos_y;
         for (size_t i = 0; i < num_nodes; ++i) {
-            grid_vars["ux"][i] = u(pivot_x[i]);
-            grid_vars["uy"][i] = u(pivot_y[i]);
+            idx_t idof_x = pivot_x[i];
+            idx_t idof_y = pivot_y[i];
+             if (idof_x>0){
+                pos_x=idof_x-1;
+            } else if (idof_x<0) {
+                pos_x=ndofs_x + ndofs_y - idof_x-1;
+            } else {
+                continue;
+            }
+            if (idof_y>0){
+                pos_y=ndofs_x + idof_y-1;
+            } else if (idof_y<0) {
+                pos_y=ndofs_x + ndofs_y + ndir_x - idof_y-1;
+            } else {
+                continue;
+            }
+
+            grid_vars["ux"][i] = u(pos_x);
+            grid_vars["uy"][i] = u(pos_y);
+
+            // Print grid displacements after updating grid_vars
+        std::cout << "Grid displacements (ux, uy):" << std::endl;
+       
         }
+         for (size_t i = 0; i < num_nodes; ++i) {
+            std::cout << "Node " << i << ": ux = " << grid_vars["ux"][i] << ", uy = " << grid_vars["uy"][i] << std::endl;
+        }
+        double pippo=1;
         
         // Particle-to-grid (p2g) transfer: compute displacement at particles
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});

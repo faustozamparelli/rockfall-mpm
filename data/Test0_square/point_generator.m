@@ -83,17 +83,21 @@ end
 
 
 %particle properties
-Erock=10e15;
-Eclay=1e15;
-nu_rock=0.2;
-nu_clay=0.4;
+Erigid=2e11;
+Esoft=1e6;
+nu_rigid=0.3;
+nu_soft=0.48;
+rho_rigid=7800;
+rho_soft=1100;
 interface=@(x,y)0.3+0.3*x;
 
-isclay=mat_points(:,2)<=interface(mat_points(:,1));
-E=Erock*ones(NP,1);
-E(isclay)=Eclay;
-nu=nu_rock*ones(NP,1);
-nu(isclay)=nu_clay;
+issoft=mat_points(:,2)<=interface(mat_points(:,1));
+E=Erigid*ones(NP,1);
+E(issoft)=Esoft;
+nu=nu_rigid*ones(NP,1);
+nu(issoft)=nu_soft;
+rho=rho_rigid*ones(NP,1);
+rho(issoft)=rho_soft;
 
 %phase field parameters
 ell0=1e-3;
@@ -110,7 +114,7 @@ tp_y=zeros(NP,1);
 is_upper_layer=(mat_points(:,2)==max(mat_points(:,2)));
 tp_y(is_upper_layer)=F;
 bp_x=zeros(NP,1);
-bp_y=-9.81*ones(NP,1);
+bp_y=-9.81*rho;
 
 figure
 scatter(mat_points(:,1),mat_points(:,2),30,E,'filled')
@@ -148,8 +152,11 @@ bc_x = int32(zeros((Nx+1)*(Ny+1),1));
 bc_y = int32(zeros((Nx+1)*(Ny+1),1));
 
 % Mark bottom boundary nodes (y = 0) as constrained in y-direction
-y_boundary = 0; 
-bc_y(Yg(:)==y_boundary) = int32(1);
+y_bottom = 0; 
+x_corner=1.5;
+y_corner=0;
+bc_y(Yg(:)==y_bottom) = int32(1);
+bc_x(Xg(:)==x_corner & Yg(:)==y_corner)=int32(1);
 
 
 DATA=struct("num_particles",NP,...

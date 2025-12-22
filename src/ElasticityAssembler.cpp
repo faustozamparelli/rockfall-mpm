@@ -105,13 +105,13 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
         // Apply forces for active DOFs, zero forces for Dirichlet nodes
         if (dof_x > 0) {
             f_ext[dof_x-1] = f_ext_x_g[inode];  // Active DOF
-        } else {
+        } else if (dof_x < 0) {
             f_ext[ndofs_x+ndofs_y-dof_x-1] = 0.0;  // Dirichlet node
         }
 
         if (dof_y > 0) {
             f_ext[ndofs_x + dof_y-1] = f_ext_y_g[inode];  // Active DOF
-        } else {
+        } else if (dof_y < 0) {
             f_ext[ndofs_x + ndofs_y + ndir_x - dof_y-1] = 0.0;  // Dirichlet node
         }
 
@@ -219,7 +219,7 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     const std::vector<idx_t>& pivot_y) {
     
     idx_t num_nodes = p.grid.num_global_nodes();
-    idx_t matrix_size = 2 * num_nodes;  // 2D problem: 2 DOFs per node
+   
     
     std::vector<Eigen::Triplet<double>> mat_triplets;
     std::vector<Eigen::Triplet<double>> vec_triplets;
@@ -230,6 +230,8 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
     idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
     idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
+    idx_t matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;  
 
     // Step 3: Add stiffness contributions for active nodes only
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -270,10 +272,7 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                     }
 
                 }
-            } else {
-                mat_triplets.emplace_back(ndofs_x - x_idof - 1, ndofs_x - x_idof - 1, 1.0);
-            }
-
+            } 
             idx_t y_idof = pivot_y[inode];
 
             if (y_idof > 0) {
@@ -304,13 +303,24 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
 
                 }
 
-            } else {
-                mat_triplets.emplace_back(ndofs_x + ndofs_y + ndir_x - y_idof - 1, 
-                                      ndofs_x + ndofs_y + ndir_x - y_idof - 1, 1.0);
             }
 
         }
     }
+
+    // Enforce Dirichlet conditions by adding identity entries
+    for (idx_t i = 0; i < pivot_x.size(); ++i) {
+        if (pivot_x[i] < 0) {
+            idx_t row = ndofs_x + ndofs_y - pivot_x[i] - 1;
+            mat_triplets.emplace_back(row, row, 1.0);
+        }
+}
+    for (idx_t i = 0; i < pivot_y.size(); ++i) {
+        if (pivot_y[i] < 0) {
+            idx_t row = ndofs_x + ndofs_y + ndir_x - pivot_y[i] - 1;
+            mat_triplets.emplace_back(row, row, 1.0);
+    }
+}
     
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(matrix_size, matrix_size);
@@ -326,9 +336,14 @@ std::vector<Eigen::Vector3d> ElasticityAssembler::compute_strain_increments(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const Eigen::VectorXd& du,
-    const std::vector<idx_t>& node_to_dof_x,
-    const std::vector<idx_t>& node_to_dof_y) {
-    
+    const std::vector<idx_t>& pivot_x,
+    const std::vector<idx_t>& pivot_y) {
+
+    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
     std::vector<Eigen::Vector3d> d_eps_p(p.num_particles);
     
     // Loop over all particles
@@ -344,9 +359,21 @@ std::vector<Eigen::Vector3d> ElasticityAssembler::compute_strain_increments(
             
             // Extract displacement increments for this node
             Eigen::Vector2d u_node;
-            u_node(0) = du(node_to_dof_x[global_node]); // x-displacement
-            u_node(1) = du(node_to_dof_y[global_node]); // y-displacement
-            
+            idx_t dof_x = pivot_x[global_node];
+            idx_t dof_y = pivot_y[global_node];
+
+            if (dof_x > 0) {
+                u_node(0) = du(dof_x-1); // x-displacement
+            } else if (dof_x < 0) {
+                u_node(0) = du(ndofs_x+ndofs_y-dof_x-1);
+            }
+
+            if (dof_y > 0) {
+                u_node(1) = du(ndofs_x+dof_y-1); // y-displacement
+            } else if (dof_y < 0) {
+                u_node(1) = du(ndofs_x+ndofs_y+ndir_x-dof_y-1);
+            }
+
             // Compute strain contribution: B * u_node
             strain_increment += B_matrices[ip][global_node].B * u_node;
         }
@@ -363,12 +390,18 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Vector3d>& sigma_p,
     const std::vector<Eigen::Vector3d>& sigma_p0,
-    const std::vector<idx_t>& node_to_dof_x,
-    const std::vector<idx_t>& node_to_dof_y) {
-    
+    const std::vector<idx_t>& pivot_x,
+    const std::vector<idx_t>& pivot_y) {
+
+    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+
+    idx_t matrix_size=ndofs_x + ndofs_y + ndir_x + ndir_y;
     // Initialize internal force vector
-    Eigen::VectorXd f_int = Eigen::VectorXd::Zero(node_to_dof_x.size() + node_to_dof_y.size());
-    
+    Eigen::VectorXd f_int = Eigen::VectorXd::Zero(matrix_size);
+
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle area (or volume in 3D)
@@ -380,7 +413,22 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
         // Loop over nodes in the cell (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
             idx_t global_node = icell.gt(inode);
-            
+            idx_t idof_x = pivot_x[global_node];
+            idx_t idof_y = pivot_y[global_node];
+
+            idx_t pos_x, pos_y;
+
+            if (idof_x>0){
+                pos_x=idof_x-1;
+            } else if (idof_x<0) {
+                pos_x=ndofs_x + ndofs_y - idof_x-1;
+            }
+            if (idof_y>0){
+                pos_y=ndofs_x + idof_y-1;
+            } else if (idof_y<0) {
+                pos_y=ndofs_x + ndofs_y + ndir_x - idof_y-1;
+            }
+
             // Get B-matrix for this particle-node combination
             const auto& B_ip = B_matrices[ip][global_node].B;
             
@@ -388,8 +436,8 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
             Eigen::Vector2d f_node = B_ip.transpose() * (sigma_p[ip]-sigma_p0[ip]) * A_p;
             
             // Add contributions to global internal force vector
-            f_int(node_to_dof_x[global_node]) += f_node(0);  // x-component
-            f_int(node_to_dof_y[global_node]) += f_node(1);  // y-component
+            f_int(pos_x) += f_node(0);  // x-component
+            f_int(pos_y) += f_node(1);  // y-component
         }
     }
     
