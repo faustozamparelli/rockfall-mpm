@@ -95,7 +95,7 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{3};  // Number of time steps to simulate
+    int N_time_it{30};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
     int N_int_it{1};   // Number of inner iterations for displacement solver
 
@@ -178,7 +178,7 @@ int main() {
                 auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, pivot_x, pivot_y);
 
                 // Initialize internal forces to zero for first iteration
-                Eigen::VectorXd res_u = -f_ext;
+                Eigen::VectorXd res_u = f_ext;
                 
                 // Convergence tolerance
                 double tol = 1e-8;
@@ -187,17 +187,9 @@ int main() {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
                     
                     // Assemble stiffness matrix
-                    auto [K_global, bc_vector] = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
+                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
                                                                                 pivot_x, pivot_y);
                    
-                    // Print values of bc_vector
-                    std::cout << "bc_vector values:" << std::endl;
-                    for (int i = 0; i < bc_vector.size(); ++i) {
-                        std::cout << "bc_vector[" << i << "] = " << bc_vector[i] << std::endl;
-                    }
-
-                    // Modify residual to account for boundary conditions
-                    res_u=res_u - bc_vector;
                     
                     // Export K_global and res_u for MATLAB after each inner iteration
                     LinearSolver::matlab_export(K_global, res_u, dataDir, "time" + std::to_string(time_it) + "_int" + std::to_string(int_it));
@@ -224,7 +216,7 @@ int main() {
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
                                                                pivot_x, pivot_y);
                     // Compute residual
-                    res_u = f_int - f_ext;
+                    res_u = f_ext - f_int;
 
                     // Check convergence
                     double res_norm = res_u.norm();  // L2 norm
@@ -285,7 +277,10 @@ int main() {
         
         // Export simulation results for visualization
         export_data(ptcls, grid_vars, dataDir, time_it + 1, "time");
-        
+        if (time_it + 1 == 14) {
+            pippo = 0;
+        }
+
     }
     return 0;
 }

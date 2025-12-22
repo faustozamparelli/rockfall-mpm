@@ -50,7 +50,7 @@ public:
                                                                bool is_plane_stress = true);
 
     // Assembles the global stiffness matrix using DOF mapping
-    std::tuple<Eigen::SparseMatrix<double>, Eigen::VectorXd> assemble_global_stiffness_matrix(
+    Eigen::SparseMatrix<double> assemble_global_stiffness_matrix(
         particles_t& p,
         const std::vector<std::vector<BMatrix>>& B_matrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,

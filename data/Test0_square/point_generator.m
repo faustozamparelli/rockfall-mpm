@@ -6,7 +6,7 @@ L=0.9;
 min_x=0.3; max_x=0.3+L;
 min_y=0.001; max_y=0.0+L;
 % Number of Gauss points per cell (ngauss x ngauss points per cell)
-ngauss = 2;
+ngauss = 1;
 
 % Grid properties - extended beyond material domain
 grid_min_x = 0.0;     % Start grid before material (material starts at 0.2)
@@ -16,8 +16,8 @@ grid_max_y = 1.5;     % Extend grid above material (material ends at 1.001)
 
 Lg_x = grid_max_x - grid_min_x;  % Grid width
 Lg_y = grid_max_y - grid_min_y;  % Grid height
-Nx = 5;  % More cells to cover larger domain
-Ny = 5;  % More cells to cover larger domain
+Nx = 10;  % More cells to cover larger domain
+Ny = 10;  % More cells to cover larger domain
 hx = Lg_x / Nx;
 hy = Lg_y / Ny;
 
@@ -29,8 +29,8 @@ mat_points = [];
 gauss_weights = [];
 
 % Only place material points within the material domain
-material_Nx = 3;  % Material discretization (not grid discretization)
-material_Ny = 3;
+material_Nx = 6;  % Material discretization (not grid discretization)
+material_Ny = 6;
 
 for i = 1:material_Nx
     for j = 1:material_Ny
@@ -89,9 +89,9 @@ nu_rigid=0.3;
 nu_soft=0.48;
 rho_rigid=7800;
 rho_soft=1100;
-interface=@(x,y)0.3+0.3*x;
+interface=@(x,y)0.0+0.7*x;
 
-issoft=mat_points(:,2)<=interface(mat_points(:,1));
+issoft=mat_points(:,2)>=interface(mat_points(:,1));
 E=Erigid*ones(NP,1);
 E(issoft)=Esoft;
 nu=nu_rigid*ones(NP,1);
@@ -153,10 +153,8 @@ bc_y = int32(zeros((Nx+1)*(Ny+1),1));
 
 % Mark bottom boundary nodes (y = 0) as constrained in y-direction
 y_bottom = 0; 
-x_corner=1.5;
-y_corner=0;
 bc_y(Yg(:)==y_bottom) = int32(1);
-bc_x(Xg(:)==x_corner & Yg(:)==y_corner)=int32(1);
+bc_x(Yg(:)==y_bottom)=int32(1);
 
 
 DATA=struct("num_particles",NP,...

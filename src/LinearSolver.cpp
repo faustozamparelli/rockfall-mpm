@@ -4,36 +4,31 @@
 // Constructor
 LinearSolver::LinearSolver() {
 }
-
-Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
-     const Eigen::VectorXd& f,
-    const std::string& prob_name) {
-     // Use SparseLU solver for direct solution
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> solver;
-    
-    // Compute LU decomposition of the matrix (factorization step)
+Eigen::VectorXd LinearSolver::solve(
+    const Eigen::SparseMatrix<double>& K,
+    const Eigen::VectorXd& f,
+    const std::string& prob_name
+) {
+    // Use symmetric solver for SPD matrices
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver;
     solver.compute(K);
-    
-    // Check if the decomposition succeeded
+
     if (solver.info() != Eigen::Success) {
         std::cerr << "ERROR: " << prob_name << " matrix decomposition failed!" << std::endl;
-        
-        // Return zero vector if decomposition fails
         return Eigen::VectorXd::Zero(f.size());
     }
-    
-    // Solve the linear system using the computed decomposition
+
+    // Solve
     Eigen::VectorXd solution = solver.solve(f);
-    
+
     if (solver.info() != Eigen::Success) {
         std::cerr << "ERROR: " << prob_name << " solve failed!" << std::endl;
         return Eigen::VectorXd::Zero(f.size());
     }
-    
-    std::cout << prob_name << " linear system solved successfully" << std::endl;
+
     return solution;
-        
 }
+
 
 void LinearSolver::matlab_export(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& f, const std::string& dataDir, const std::string& suffix) {
     // Export f (vector) as text file

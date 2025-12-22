@@ -210,8 +210,7 @@ ElasticityAssembler::compute_dof_mapping(
 
 
 // Function to assemble global stiffness matrix
-std::tuple<Eigen::SparseMatrix<double>, Eigen::VectorXd> 
-ElasticityAssembler::assemble_global_stiffness_matrix(
+Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
@@ -256,9 +255,7 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
 
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
-                    } else {
-                        vec_triplets.emplace_back(x_idof - 1, 0, K_ij_xx);
-                    }
+                    } 
 
                     double K_ij_xy= B_matrices[ip][inode].B.col(0).transpose() * 
                                 D_matrices[ip] * 
@@ -267,9 +264,7 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
 
                     if (y_jdof > 0) {
                         mat_triplets.emplace_back(x_idof - 1, ndofs_x + y_jdof - 1, K_ij_xy);
-                    } else {
-                        vec_triplets.emplace_back(x_idof - 1, 0, K_ij_xy);
-                    }
+                    } 
 
                 }
             } 
@@ -287,9 +282,7 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                     K_ij_yx*= volume_p;
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(ndofs_x + y_idof - 1, x_jdof - 1, K_ij_yx);
-                    } else {
-                        vec_triplets.emplace_back(ndofs_x + y_idof - 1, 0, K_ij_yx);
-                    }
+                    } 
 
                     double K_ij_yy= B_matrices[ip][inode].B.col(1).transpose() * 
                                 D_matrices[ip] * 
@@ -297,8 +290,6 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
                     K_ij_yy*= volume_p;
                     if (y_jdof > 0) {
                         mat_triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + y_jdof - 1, K_ij_yy);
-                    } else {
-                        vec_triplets.emplace_back(ndofs_x + y_idof - 1, 0, K_ij_yy);
                     }
 
                 }
@@ -324,11 +315,8 @@ ElasticityAssembler::assemble_global_stiffness_matrix(
     
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(matrix_size, matrix_size);
-    Eigen::SparseMatrix<double> bc_vector(matrix_size, 1);
     K_global.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
-    bc_vector.setFromTriplets(vec_triplets.begin(), vec_triplets.end());
-    Eigen::VectorXd bc_vect= Eigen::VectorXd(bc_vector);
-    return std::make_tuple(K_global, bc_vect);
+    return K_global;
 }
 
 // Function to compute strain increments at particles from displacement increments on grid
