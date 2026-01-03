@@ -1,4 +1,6 @@
 #include "LinearSolver.h"
+#include <iomanip>  // For std::setprecision, std::scientific
+#include <fstream>  // For file operations
 
 // Constructor
 LinearSolver::LinearSolver() {

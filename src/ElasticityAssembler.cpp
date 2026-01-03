@@ -114,12 +114,6 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
         } else if (dof_y < 0) {
             f_ext[ndofs_x + ndofs_y + ndir_x - dof_y-1] = 0.0;  // Dirichlet node
         }
-
-        /*for (int i = 0; i < f_ext.size(); ++i) {
-            if (f_ext[i] != 0.0) {
-                std::cout << "f_ext[" << i << "] = " << f_ext[i] << std::endl;
-            }
-        }*/
     }
 
     return f_ext;
@@ -393,7 +387,7 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle area (or volume in 3D)
-        double A_p = p.dprops.at("V_p")[ip];  // Particle volume (area for 2d)
+        double A_p = p.dprops.at("V_p")[ip]; 
 
         // Get the cell for this particle
         auto icell = p.grid[p.ptcl_to_grd[ip]];

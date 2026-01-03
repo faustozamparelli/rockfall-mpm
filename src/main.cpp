@@ -4,6 +4,7 @@
 #include <string>
 #include <map>
 #include <algorithm>
+#include <iomanip>  // Added for std::setw
 #include <json.hpp>
 #include <particles.h>
 #include <Eigen/Dense>
@@ -23,14 +24,14 @@ void export_data(const particles_t& ptcls,
     
     std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
     
-    // Export particle data to CSV for visualization in ParaView
+    // Export particle data to CSV
     std::string filename = dataDir + "particles_" + time_label + ".csv";
     std::ofstream outfile(filename);
     ptcls.print<particles_t::output_format::csv>(outfile);
     outfile.close();
     std::cout << "Exported particle data to " << filename << std::endl;
     
-    // Export grid data to VTS format for ParaView visualization
+    // Export grid data to VTS
     std::string grid_filename = dataDir + "grid_" + time_label + ".vts";
     ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars);
     std::cout << "Exported grid data to " << grid_filename << std::endl;
@@ -49,7 +50,7 @@ public :
 	   std::vector<double> &ux_, std::vector<double> &uy_)
     : x(x_), y(y_), ux(ux_), uy(uy_) {}
   
-  /// Allow the class to be used as a function object (functor)
+  /// Allow the class to be used as a function object
   void operator() (int n) {
 
     //update particles positions
@@ -71,9 +72,9 @@ int main() {
     std::string dataFile = dataDir + "DATA.json";
     
     // Load JSON file
-    nlohmann::json jfile;  // Create JSON object to hold data
-    std::ifstream inbuf (dataFile);  // Open input file stream
-    inbuf >> jfile;  // Parse JSON data from file into the object
+    nlohmann::json jfile;  
+    std::ifstream inbuf (dataFile);
+    inbuf >> jfile; 
 
     // Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid (jfile["grid_properties"]);
@@ -95,7 +96,7 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{30};  // Number of time steps to simulate
+    int N_time_it{14};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
     int N_int_it{1};   // Number of inner iterations for displacement solver
 
@@ -139,8 +140,9 @@ int main() {
         
         // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
         auto [pivot_x, pivot_y] = EL_assembler.compute_dof_mapping(ptcls, node_info);
-        // Print pivot_x and pivot_y to a file as a nicely aligned table
-        std::ofstream pivots_out("pivot_table.txt");
+        // Print pivot_x and pivot_y to file
+        std::string pivot_filename = dataDir + "pivot_table_time" + std::to_string(time_it) + ".txt";
+        std::ofstream pivots_out(pivot_filename);
         pivots_out << std::left << std::setw(8) << "Node" << std::setw(12) << "pivot_x" << std::setw(12) << "pivot_y" << "\n";
         for (size_t i = 0; i < pivot_x.size(); ++i) {
             pivots_out << std::left << std::setw(8) << i
@@ -148,6 +150,7 @@ int main() {
                        << std::setw(12) << pivot_y[i] << "\n";
         }
         pivots_out.close();
+        
          idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
          idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
          idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
@@ -189,15 +192,10 @@ int main() {
                     // Assemble stiffness matrix
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
                                                                                 pivot_x, pivot_y);
-                   
                     
-                    // Export K_global and res_u for MATLAB after each inner iteration
-                    LinearSolver::matlab_export(K_global, res_u, dataDir, "time" + std::to_string(time_it) + "_int" + std::to_string(int_it));
-                                                                                // Solve linear system K * du = res_u
+                    // Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
-                    for (int i = 0; i < du.size(); ++i) {
-                        std::cout << "du[" << i << "] = " << du[i] << std::endl;
-                    }
+                
 
                     // Update displacements on the grid
                     u += du;
@@ -256,15 +254,6 @@ int main() {
 
             grid_vars["ux"][i] = u(pos_x);
             grid_vars["uy"][i] = u(pos_y);
-
-            // Print grid displacements after updating grid_vars
-        std::cout << "Grid displacements (ux, uy):" << std::endl;
-       
-        }
-         for (size_t i = 0; i < num_nodes; ++i) {
-            std::cout << "Node " << i << ": ux = " << grid_vars["ux"][i] << ", uy = " << grid_vars["uy"][i] << std::endl;
-        }
-        double pippo=1;
         
         // Particle-to-grid (p2g) transfer: compute displacement at particles
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
@@ -277,9 +266,7 @@ int main() {
         
         // Export simulation results for visualization
         export_data(ptcls, grid_vars, dataDir, time_it + 1, "time");
-        if (time_it + 1 == 14) {
-            pippo = 0;
-        }
+        
 
     }
     return 0;
