@@ -68,7 +68,7 @@ int main() {
     bool is_plane_stress = true;  // Set to false for plane strain 
 
     // Set the directory path where the simulation data is stored
-    std::string dataDir = "../data/Test0_square/";
+    std::string dataDir = "../data/Test2_square_gravity_and_compression/";
     std::string dataFile = dataDir + "DATA.json";
     
     // Load JSON file
@@ -96,7 +96,7 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{14};  // Number of time steps to simulate
+    int N_time_it{12};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
     int N_int_it{1};   // Number of inner iterations for displacement solver
 
@@ -226,7 +226,7 @@ int main() {
                     }
 
                 } 
-            }
+            } 
             
             // TODO: phase field update             
         }
@@ -254,6 +254,7 @@ int main() {
 
             grid_vars["ux"][i] = u(pos_x);
             grid_vars["uy"][i] = u(pos_y);
+        }
         
         // Particle-to-grid (p2g) transfer: compute displacement at particles
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
@@ -267,7 +268,6 @@ int main() {
         // Export simulation results for visualization
         export_data(ptcls, grid_vars, dataDir, time_it + 1, "time");
         
-
-    }
+    } 
     return 0;
 }

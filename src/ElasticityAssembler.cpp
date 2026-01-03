@@ -59,21 +59,21 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
         // Get particle properties
         double b_x = p.dprops["b_x_p"][ip];  // Body force x-component
         double b_y = p.dprops["b_y_p"][ip];  // Body force y-component
+
         double t_x = p.dprops["t_x_p"][ip];  // Traction force x-component
         double t_y = p.dprops["t_y_p"][ip];  // Traction force y-component
         
         // Get particle volume 
         double V_p = p.dprops["V_p"][ip];
         
-        // Compute volumetric body forces
-        double f_ext_x = b_x * V_p;
-        double f_ext_y = b_y * V_p;
+        // Compute total external forces: body forces (volumetric) + traction forces (surface)
+        // Body forces are multiplied by volume, traction forces are applied directly
+        double f_ext_x = b_x * V_p + t_x * V_p;
+        double f_ext_y = b_y * V_p + t_y * V_p;
         
         // Store external forces in particle properties
         p.dprops["f_ext_x_p"][ip] = f_ext_x;
         p.dprops["f_ext_y_p"][ip] = f_ext_y;
-
-        // TODO: still need to handle the traction boundary forces
     }
     
     // Step 2: Use p2g kernel to map particle external forces to grid nodes
