@@ -149,7 +149,7 @@ int main() {
         idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
 
         idx_t EL_matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
-        idx_t PF_matrix_size= ndofs_x + ndir_x;
+        idx_t PF_matrix_size= num_nodes;
 
         // 5) compute constitutive matrices for all particles
         auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
@@ -170,8 +170,13 @@ int main() {
                 Eigen::Map<Eigen::VectorXd> f_ph(f_ph_vec.data(), f_ph_vec.size());
                 auto K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
 
+                
                 // Solve linear system K_ph * c = f_ph
-                Eigen::VectorXd du = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+                Eigen::VectorXd c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+                grid_vars["ph_field_g"] = std::vector<double>(c.data(), c.data() + c.size());
+                // Map phase field from grid to particles
+                ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
+
 
             } else {  
                 // Set phase field to 1.0 for all particles (no damage)
@@ -260,7 +265,7 @@ int main() {
             grid_vars["uy"][i] = u(pos_y);
         }
         
-        // Particle-to-grid (p2g) transfer: compute displacement at particles
+        // Grid to particles: displacement at particles
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
 
         // Update particle positions using stepper

@@ -46,16 +46,21 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
                 if (std::abs(k_IJ_p) > 1e-15) {
                     mat_triplets.emplace_back(icell.gt(inode), icell.gt(jnode), k_IJ_p);
                 }
-
-                // Create sparse matrix
-                Eigen::SparseMatrix<double> K(matrix_size, matrix_size);
-                K.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
-                return K;
             }
         }
+    }
 
-
-    };
-
+     // Create sparse matrix
+    Eigen::SparseMatrix<double> K(matrix_size, matrix_size);
+    K.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
+    
+    // Check for zero diagonal entries and set them to identity
+    for (int i = 0; i < matrix_size; ++i) {
+        if (std::abs(K.coeff(i, i)) < 1e-15) {
+            K.coeffRef(i, i) = 1.0;
+        }
+    }
+    
+    return K;
 }
 
