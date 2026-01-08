@@ -212,12 +212,9 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     const std::vector<idx_t>& pivot_y) {
     
     idx_t num_nodes = p.grid.num_global_nodes();
-   
     
     std::vector<Eigen::Triplet<double>> mat_triplets;
-    std::vector<Eigen::Triplet<double>> vec_triplets;
     mat_triplets.reserve(p.num_particles * 64);
-    vec_triplets.reserve(p.num_particles * 64);
 
     idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
     idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());

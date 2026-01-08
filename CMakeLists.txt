@@ -53,6 +53,7 @@ endif()
 set(SOLVER_SOURCES 
     ${PROJECT_SOURCE_DIR}/src/ElasticityAssembler.cpp
     ${PROJECT_SOURCE_DIR}/src/LinearSolver.cpp
+    ${PROJECT_SOURCE_DIR}/src/PhaseFieldAssembler.cpp
 )
 
 # --- Combine main, solver, and library sources ---

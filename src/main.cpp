@@ -12,6 +12,7 @@
 #include "mpm_data.h"
 #include "ElasticityAssembler.h"
 #include "LinearSolver.h"
+#include "PhaseFieldAssembler.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
@@ -63,12 +64,12 @@ public :
 
 int main() {
 
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true; 
     bool is_plane_stress = true;  // Set to false for plane strain 
 
     // Set the directory path where the simulation data is stored
-    std::string dataDir = "../data/Test2_square_gravity_and_compression/";
+    std::string dataDir = "../data/Test11_fracture_gravity_and_compression/";
     std::string dataFile = dataDir + "DATA.json";
     
     // Load JSON file
@@ -96,7 +97,7 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{12};  // Number of time steps to simulate
+    int N_time_it{50};  // Number of time steps to simulate
     int N_ext_it{1};   // Number of outer iterations for phase field solver
     int N_int_it{1};   // Number of inner iterations for displacement solver
 
@@ -133,6 +134,7 @@ int main() {
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         ElasticityAssembler EL_assembler;
+        PhaseFieldAssembler PF_assembler;
         LinearSolver linear_solver;
 
         // 3) compute B-matrices for all particles
@@ -140,36 +142,38 @@ int main() {
         
         // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
         auto [pivot_x, pivot_y] = EL_assembler.compute_dof_mapping(ptcls, node_info);
-        // Print pivot_x and pivot_y to file
-        std::string pivot_filename = dataDir + "pivot_table_time" + std::to_string(time_it) + ".txt";
-        std::ofstream pivots_out(pivot_filename);
-        pivots_out << std::left << std::setw(8) << "Node" << std::setw(12) << "pivot_x" << std::setw(12) << "pivot_y" << "\n";
-        for (size_t i = 0; i < pivot_x.size(); ++i) {
-            pivots_out << std::left << std::setw(8) << i
-                       << std::setw(12) << pivot_x[i]
-                       << std::setw(12) << pivot_y[i] << "\n";
-        }
-        pivots_out.close();
         
-         idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-         idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-         idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-         idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+        idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
+        idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
+        idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
+        idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
 
-         idx_t matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
+        idx_t EL_matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
+        idx_t PF_matrix_size= ndofs_x + ndir_x;
 
         // 5) compute constitutive matrices for all particles
         auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
 
-        Eigen::VectorXd u = Eigen::VectorXd::Zero(matrix_size); // initialize displacement
+        Eigen::VectorXd u = Eigen::VectorXd::Zero(EL_matrix_size); // initialize displacement
 
         // Phase field outer loop
         int max_ext_it = is_phase_field ? N_ext_it : 1;
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             
             if (is_phase_field) {
-                // TODO: phase-field iterations
-            } else {
+                // Phase-field iterations
+                // compute phase-field forcing term by mapping the particle volume to the grid
+                ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
+                auto& f_ph_vec = grid_vars["f_ph_g"];  // std::vector<double>
+
+                // Convert to Eigen::VectorXd using Map (no copying)
+                Eigen::Map<Eigen::VectorXd> f_ph(f_ph_vec.data(), f_ph_vec.size());
+                auto K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+
+                // Solve linear system K_ph * c = f_ph
+                Eigen::VectorXd du = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+
+            } else {  
                 // Set phase field to 1.0 for all particles (no damage)
                 ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
