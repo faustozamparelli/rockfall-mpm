@@ -130,7 +130,12 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         double E = p.dprops["Young_p"][ip];   // Young's modulus
         double nu = p.dprops["Poisson_p"][ip]; // Poisson's ratio
-        
+        double k=p.dprops["k_p"][ip];
+
+        //compute degradation form phase field
+        auto c=p.dprops["ph_field_p"][ip];
+        auto g=(1-k)*c+k;
+
         // Compute Lamé parameters
         double lambda, mu;
         
@@ -154,7 +159,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         
         
         // Store constitutive matrix for this particle
-        D_matrices[ip] = D;
+        D_matrices[ip] = g*D;
     }
         
     return D_matrices;

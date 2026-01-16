@@ -66,8 +66,8 @@ DISCRETIZATION.gauss_points = 2;       % Gauss points per cell (1, 2, 3, 4, or 5
 
 %% 4. LOADING CONDITIONS
 LOADING = struct();
-LOADING.gravity = -9.81;          % Gravitational acceleration [m/s²]
-LOADING.traction_force = -1000*0;       % Applied traction force [N] on top surface
+LOADING.gravity = -0*9.81;          % Gravitational acceleration [m/s²]
+LOADING.traction_force = -1000;       % Applied traction force [N] on top surface
 
 %% 5. BOUNDARY CONDITIONS
 % Define which boundaries are constrained

@@ -64,9 +64,9 @@ public :
 
 int main() {
 
-    bool is_phase_field = true;
+    bool is_phase_field = false;
     bool is_elasticity = true; 
-    bool is_plane_stress = true;  // Set to false for plane strain 
+    bool is_plane_stress = false;  // Set to false for plane strain 
 
     // Set the directory path where the simulation data is stored
     std::string dataDir = "../data/Test11_fracture_gravity_and_compression/";
@@ -97,9 +97,9 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
-    int N_time_it{50};  // Number of time steps to simulate
-    int N_ext_it{1};   // Number of outer iterations for phase field solver
-    int N_int_it{1};   // Number of inner iterations for displacement solver
+    int N_time_it{200};     // Number of time steps to simulate
+    int N_ext_it{1};        // Number of outer iterations for phase field solver
+    int N_int_it{1};       // Number of inner iterations for displacement solver
 
     std::vector<double> res_u;
 
@@ -122,8 +122,12 @@ int main() {
     }
     auto sigma_p0 = sigma_p;
 
+
+
     // Time stepping
     for (int time_it = 0; time_it < N_time_it; ++time_it) {
+        std::cout << "Time step " << time_it + 1 << "/" << N_time_it << std::endl;
+        
         // 1) clean grid variables
         for (auto& [name, values] : grid_vars) {
             std::fill(values.begin(), values.end(), 0.0);
@@ -150,9 +154,6 @@ int main() {
 
         idx_t EL_matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
         idx_t PF_matrix_size= num_nodes;
-
-        // 5) compute constitutive matrices for all particles
-        auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
 
         Eigen::VectorXd u = Eigen::VectorXd::Zero(EL_matrix_size); // initialize displacement
 
@@ -186,11 +187,44 @@ int main() {
             
             // Elasticity inner loop
             if (is_elasticity) {
+                 
+                // compute constitutive matrices for all particles
+                auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                 // Assemble external force vector
                 auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, pivot_x, pivot_y);
+                 // Compute internal forces from particle stresses
+                std::vector<Eigen::Vector3d> zero_vec(ptcls.num_particles, Eigen::Vector3d::Zero());
+                 auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p0, zero_vec,
+                                                            pivot_x, pivot_y);
+                
+                // Map internal forces back to grid for visualization
+                std::vector<double> f_int_x_g(num_nodes, 0.0);
+                std::vector<double> f_int_y_g(num_nodes, 0.0);
+                
+                for (idx_t inode = 0; inode < num_nodes; ++inode) {
+                    idx_t dof_x = pivot_x[inode];
+                    idx_t dof_y = pivot_y[inode];
+                    
+                    if (dof_x > 0) {
+                        f_int_x_g[inode] = f_int[dof_x-1];  // Active DOF
+                    } else if (dof_x < 0) {
+                        f_int_x_g[inode] = f_int[ndofs_x+ndofs_y-dof_x-1];  // Dirichlet node
+                    }
+                    
+                    if (dof_y > 0) {
+                        f_int_y_g[inode] = f_int[ndofs_x + dof_y-1];  // Active DOF
+                    } else if (dof_y < 0) {
+                        f_int_y_g[inode] = f_int[ndofs_x + ndofs_y + ndir_x - dof_y-1];  // Dirichlet node
+                    }
+                }
+                
+                // Store internal forces in grid_vars for export
+                grid_vars["f_int_x_g"] = f_int_x_g;
+                grid_vars["f_int_y_g"] = f_int_y_g;
+                
+                // Compute residual
+                Eigen::VectorXd res_u = f_ext - f_int;
 
-                // Initialize internal forces to zero for first iteration
-                Eigen::VectorXd res_u = f_ext;
                 
                 // Convergence tolerance
                 double tol = 1e-8;
@@ -213,23 +247,49 @@ int main() {
                     auto d_eps_p = EL_assembler.compute_strain_increments(ptcls, B_matrices, du, 
                                                                         pivot_x, pivot_y);
                     
-                    // Update particle strains and compute stress from strain
+                    // Update particle strains and compute total stress (including initial stress)
                     for (size_t p = 0; p < ptcls.num_particles; ++p) {
                         eps_p[p] += d_eps_p[p];
-                        sigma_p[p] = D_matrices[p] * eps_p[p];  
+                        
+                        // Total stress = initial stress + elastic stress from strain
+                        sigma_p[p] = D_matrices[p] * eps_p[p];
                     }
                     
                     // Compute internal forces from particle stresses
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
                                                                pivot_x, pivot_y);
-                    // Compute residual
-                    res_u = f_ext - f_int;
-
-                    // Check convergence
-                    double res_norm = res_u.norm();  // L2 norm
-                    std::cout << "  Residual norm: " << res_norm << std::endl;
+                   
                     
-                    if (res_norm < tol) {
+                    for (idx_t inode = 0; inode < num_nodes; ++inode) {
+                    idx_t dof_x = pivot_x[inode];
+                    idx_t dof_y = pivot_y[inode];
+                    
+                    if (dof_x > 0) {
+                        f_int_x_g[inode] = f_int[dof_x-1];  // Active DOF
+                    } else if (dof_x < 0) {
+                        f_int_x_g[inode] = f_int[ndofs_x+ndofs_y-dof_x-1];  // Dirichlet node
+                    }
+                    
+                    if (dof_y > 0) {
+                        f_int_y_g[inode] = f_int[ndofs_x + dof_y-1];  // Active DOF
+                    } else if (dof_y < 0) {
+                        f_int_y_g[inode] = f_int[ndofs_x + ndofs_y + ndir_x - dof_y-1];  // Dirichlet node
+                    }
+                }
+                
+                // Store internal forces in grid_vars for export
+                grid_vars["f_int_x_g"] = f_int_x_g;
+                grid_vars["f_int_y_g"] = f_int_y_g;
+
+                // Compute residual
+                res_u = f_ext - f_int;
+
+
+                // Check convergence
+                double res_norm = res_u.norm();  // L2 norm
+                std::cout << "  Residual norm: " << res_norm << std::endl;
+
+                if (res_norm < tol) {
                         std::cout << " Inner solver converged after " << int_it + 1 << " iterations!" << std::endl;
                         break;
                     }
