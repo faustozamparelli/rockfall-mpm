@@ -4,7 +4,7 @@
 #include <vector>
 #include <algorithm> 
 #include <map>
-#include <tuple>
+#include <tuple>  
 
 
 // ElasticityAssembler constructor
@@ -50,8 +50,7 @@ std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
 Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     particles_t& p,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const std::vector<idx_t>& pivot_x,
-    const std::vector<idx_t>& pivot_y) {
+    const DOFMapping& dof_map) {
     
         idx_t num_active=0;
     // Step 1: Compute external forces at particle level
@@ -86,33 +85,34 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     const auto& f_ext_x_g = grid_vars["f_ext_x_g"];
     const auto& f_ext_y_g = grid_vars["f_ext_y_g"];
 
-    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
-
-    Eigen::VectorXd f_ext(ndofs_x+ndofs_y+ndir_x+ndir_y);
+    Eigen::VectorXd f_ext(dof_map.total_size);
     f_ext.setZero();
 
     for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        idx_t dof_x = pivot_x[inode];
-        idx_t dof_y = pivot_y[inode];
+        idx_t dof_x = dof_map.pivot.x[inode];
+        idx_t dof_y = dof_map.pivot.y[inode];
 
         if (dof_x == 0 && dof_y == 0) {
             continue; // Inactive node, skip
         } 
         
-        // Apply forces for active DOFs, zero forces for Dirichlet nodes
-        if (dof_x > 0) {
-            f_ext[dof_x-1] = f_ext_x_g[inode];  // Active DOF
-        } else if (dof_x < 0) {
-            f_ext[ndofs_x+ndofs_y-dof_x-1] = 0.0;  // Dirichlet node
+        // Use mapping functions instead of manual calculations
+        if (dof_x != 0) {
+            idx_t dof_x_idx = grid_to_dof_mapping(inode, 0, dof_map);
+            if (dof_x > 0) {
+                f_ext[dof_x_idx] = f_ext_x_g[inode];  // Active DOF
+            } else {
+                f_ext[dof_x_idx] = 0.0;  // Dirichlet node
+            }
         }
 
-        if (dof_y > 0) {
-            f_ext[ndofs_x + dof_y-1] = f_ext_y_g[inode];  // Active DOF
-        } else if (dof_y < 0) {
-            f_ext[ndofs_x + ndofs_y + ndir_x - dof_y-1] = 0.0;  // Dirichlet node
+        if (dof_y != 0) {
+            idx_t dof_y_idx = grid_to_dof_mapping(inode, 1, dof_map);
+            if (dof_y > 0) {
+                f_ext[dof_y_idx] = f_ext_y_g[inode];  // Active DOF
+            } else {
+                f_ext[dof_y_idx] = 0.0;  // Dirichlet node
+            }
         }
     }
 
@@ -165,68 +165,173 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     return D_matrices;
 }
 
-std::tuple<std::vector<idx_t>, std::vector<idx_t>> 
-ElasticityAssembler::compute_dof_mapping(
+DOFMapping ElasticityAssembler::compute_dof_mapping(
     particles_t& p, 
     const std::map<std::string, std::vector<int>>& node_info)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
-
-    std::vector<idx_t> pivot_x(num_nodes, 0);
-    std::vector<idx_t> pivot_y(num_nodes, 0);
+    
+    DOFMapping dof_map;
+    dof_map.pivot = PivotArrays(num_nodes);
 
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
 
-    idx_t ndof_x=0;
-    idx_t ndof_y=0;
-    idx_t ndir_x=0;
-    idx_t ndir_y=0;
+    idx_t ndof_x = 0;
+    idx_t ndof_y = 0;
+    idx_t ndir_x = 0;
+    idx_t ndir_y = 0;
 
-   // Identify active nodes
+    // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
-            if (pivot_x[gnode] != 0 && pivot_y[gnode] != 0) {
+            if (dof_map.pivot.x[gnode] != 0 && dof_map.pivot.y[gnode] != 0) {
                 continue; // already processed
             }
             if (bc_x[gnode] == 1) {
-                pivot_x[gnode] = -(++ndir_x); // Dirichlet node: negative value
+                dof_map.pivot.x[gnode] = -(++ndir_x); // Dirichlet node: negative value
             } else if (bc_x[gnode] == 0) {
-                pivot_x[gnode] = ++ndof_x;
-            } // else: leave as NaN (inactive)
+                dof_map.pivot.x[gnode] = ++ndof_x;
+            } // else: leave as 0 (inactive)
+            
             if (bc_y[gnode] == 1) {
-                pivot_y[gnode] = -(++ndir_y); // Dirichlet node: negative value
+                dof_map.pivot.y[gnode] = -(++ndir_y); // Dirichlet node: negative value
             } else if (bc_y[gnode] == 0) {
-                pivot_y[gnode] = ++ndof_y;
-            } // else: leave as inactive
+                dof_map.pivot.y[gnode] = ++ndof_y;
+            } // else: leave as 0 (inactive)
         }
     }
 
-    return std::make_tuple(pivot_x, pivot_y);
+    // Set DOF counts
+    dof_map.ndofs = DOFCounts(ndof_x, ndof_y);
+    dof_map.ndir = DOFCounts(ndir_x, ndir_y);
+    dof_map.total_size = ndof_x + ndof_y + ndir_x + ndir_y;
+
+    return dof_map;
 }
 
+// Function to map from grid node and component to global DOF index
+idx_t ElasticityAssembler::grid_to_dof_mapping(
+    idx_t node_id, 
+    int component, 
+    const DOFMapping& dof_map) const {
+
+    // Validate inputs
+    if (node_id >= dof_map.pivot.x.size() || node_id >= dof_map.pivot.y.size()) {
+        throw std::out_of_range("Node ID exceeds grid size");
+    }
+    
+    if (component != 0 && component != 1) {
+        throw std::invalid_argument("Component must be 0 (x) or 1 (y)");
+    }
+
+    idx_t dof_index = 0;
+    
+    if (component == 0) { // x-component
+        idx_t pivot_val = dof_map.pivot.x[node_id];
+        if (pivot_val > 0) {
+            // Active DOF in x-direction
+            dof_index = pivot_val - 1;
+        } else if (pivot_val < 0) {
+            // Dirichlet DOF in x-direction
+            dof_index = dof_map.ndofs.x + dof_map.ndofs.y - pivot_val - 1;
+        }
+    } else { // component == 1, y-component
+        idx_t pivot_val = dof_map.pivot.y[node_id];
+        if (pivot_val > 0) {
+            // Active DOF in y-direction
+            dof_index = dof_map.ndofs.x + pivot_val - 1;
+        } else if (pivot_val < 0) {
+            // Dirichlet DOF in y-direction
+            dof_index = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - pivot_val - 1;
+        }
+    }
+    
+    return dof_index;
+}
+
+// Function to map from global DOF index to grid node and component
+std::pair<idx_t, int> ElasticityAssembler::dof_to_grid_mapping(
+    idx_t dof_index,
+    const DOFMapping& dof_map) const {
+
+    // Validate input
+    if (dof_index >= dof_map.total_size) {
+        throw std::out_of_range("DOF index exceeds total DOF count");
+    }
+
+    idx_t node_id = 0;
+    int component = 0;
+
+    if (dof_index < dof_map.ndofs.x) {
+        // Active x-DOF
+        component = 0;
+        idx_t target_pivot = dof_index + 1;
+        
+        // Find the node with this pivot value in x-direction
+        for (idx_t i = 0; i < dof_map.pivot.x.size(); ++i) {
+            if (dof_map.pivot.x[i] == target_pivot) {
+                node_id = i;
+                break;
+            }
+        }
+        
+    } else if (dof_index < dof_map.ndofs.x + dof_map.ndofs.y) {
+        // Active y-DOF
+        component = 1;
+        idx_t target_pivot = dof_index - dof_map.ndofs.x + 1;
+        
+        // Find the node with this pivot value in y-direction
+        for (idx_t i = 0; i < dof_map.pivot.y.size(); ++i) {
+            if (dof_map.pivot.y[i] == target_pivot) {
+                node_id = i;
+                break;
+            }
+        }
+        
+    } else if (dof_index < dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x) {
+        // Dirichlet x-DOF
+        component = 0;
+        idx_t target_pivot = -(dof_index - dof_map.ndofs.x - dof_map.ndofs.y + 1);
+        
+        // Find the node with this pivot value in x-direction
+        for (idx_t i = 0; i < dof_map.pivot.x.size(); ++i) {
+            if (dof_map.pivot.x[i] == target_pivot) {
+                node_id = i;
+                break;
+            }
+        }
+        
+    } else {
+        // Dirichlet y-DOF
+        component = 1;
+        idx_t target_pivot = -(dof_index - dof_map.ndofs.x - dof_map.ndofs.y - dof_map.ndir.x + 1);
+        
+        // Find the node with this pivot value in y-direction
+        for (idx_t i = 0; i < dof_map.pivot.y.size(); ++i) {
+            if (dof_map.pivot.y[i] == target_pivot) {
+                node_id = i;
+                break;
+            }
+        }
+    }
+
+    return std::make_pair(node_id, component);
+}
 
 // Function to assemble global stiffness matrix
 Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
-    const std::vector<idx_t>& pivot_x,
-    const std::vector<idx_t>& pivot_y) {
+    const DOFMapping& dof_map) {
     
     idx_t num_nodes = p.grid.num_global_nodes();
     
     std::vector<Eigen::Triplet<double>> mat_triplets;
     mat_triplets.reserve(p.num_particles * 64);
-
-    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
-
-    idx_t matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;  
 
     // Step 3: Add stiffness contributions for active nodes only
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -237,12 +342,12 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
         for (int i = 0; i < 4; ++i) {
             idx_t inode = icell.gt(i);
 
-            idx_t x_idof = pivot_x[inode];
+            idx_t x_idof = dof_map.pivot.x[inode];
             if (x_idof > 0) {
                 for (int j=0; j<4; ++j){
                     idx_t jnode = icell.gt(j);
-                    idx_t x_jdof = pivot_x[jnode];
-                    idx_t y_jdof = pivot_y[jnode];
+                    idx_t x_jdof = dof_map.pivot.x[jnode];
+                    idx_t y_jdof = dof_map.pivot.y[jnode];
 
                     double K_ij_xx= B_matrices[ip][inode].B.col(0).transpose() * 
                                 D_matrices[ip] * 
@@ -259,25 +364,25 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     K_ij_xy*= volume_p;
 
                     if (y_jdof > 0) {
-                        mat_triplets.emplace_back(x_idof - 1, ndofs_x + y_jdof - 1, K_ij_xy);
+                        mat_triplets.emplace_back(x_idof - 1, dof_map.ndofs.x + y_jdof - 1, K_ij_xy);
                     } 
 
                 }
             } 
-            idx_t y_idof = pivot_y[inode];
+            idx_t y_idof = dof_map.pivot.y[inode];
 
             if (y_idof > 0) {
                 for (int j=0; j<4; ++j){
                     idx_t jnode = icell.gt(j);
-                    idx_t x_jdof = pivot_x[jnode];
-                    idx_t y_jdof = pivot_y[jnode];
+                    idx_t x_jdof = dof_map.pivot.x[jnode];
+                    idx_t y_jdof = dof_map.pivot.y[jnode];
 
                     double K_ij_yx= B_matrices[ip][inode].B.col(1).transpose() * 
                                 D_matrices[ip] * 
                                 B_matrices[ip][jnode].B.col(0);
                     K_ij_yx*= volume_p;
                     if (x_jdof > 0) {
-                        mat_triplets.emplace_back(ndofs_x + y_idof - 1, x_jdof - 1, K_ij_yx);
+                        mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, x_jdof - 1, K_ij_yx);
                     } 
 
                     double K_ij_yy= B_matrices[ip][inode].B.col(1).transpose() * 
@@ -285,7 +390,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                                 B_matrices[ip][jnode].B.col(1);
                     K_ij_yy*= volume_p;
                     if (y_jdof > 0) {
-                        mat_triplets.emplace_back(ndofs_x + y_idof - 1, ndofs_x + y_jdof - 1, K_ij_yy);
+                        mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
                     }
 
                 }
@@ -296,21 +401,21 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     }
 
     // Enforce Dirichlet conditions by adding identity entries
-    for (idx_t i = 0; i < pivot_x.size(); ++i) {
-        if (pivot_x[i] < 0) {
-            idx_t row = ndofs_x + ndofs_y - pivot_x[i] - 1;
+    for (idx_t i = 0; i < dof_map.pivot.x.size(); ++i) {
+        if (dof_map.pivot.x[i] < 0) {
+            idx_t row = dof_map.ndofs.x + dof_map.ndofs.y - dof_map.pivot.x[i] - 1;
             mat_triplets.emplace_back(row, row, 1.0);
         }
 }
-    for (idx_t i = 0; i < pivot_y.size(); ++i) {
-        if (pivot_y[i] < 0) {
-            idx_t row = ndofs_x + ndofs_y + ndir_x - pivot_y[i] - 1;
+    for (idx_t i = 0; i < dof_map.pivot.y.size(); ++i) {
+        if (dof_map.pivot.y[i] < 0) {
+            idx_t row = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - dof_map.pivot.y[i] - 1;
             mat_triplets.emplace_back(row, row, 1.0);
     }
 }
     
     // Create sparse matrix
-    Eigen::SparseMatrix<double> K_global(matrix_size, matrix_size);
+    Eigen::SparseMatrix<double> K_global(dof_map.total_size, dof_map.total_size);
     K_global.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
     return K_global;
 }
@@ -320,13 +425,7 @@ std::vector<Eigen::Vector3d> ElasticityAssembler::compute_strain_increments(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const Eigen::VectorXd& du,
-    const std::vector<idx_t>& pivot_x,
-    const std::vector<idx_t>& pivot_y) {
-
-    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+    const DOFMapping& dof_map) {
 
     std::vector<Eigen::Vector3d> d_eps_p(p.num_particles);
     
@@ -341,21 +440,17 @@ std::vector<Eigen::Vector3d> ElasticityAssembler::compute_strain_increments(
         for (int inode = 0; inode < 4; ++inode) {
             idx_t global_node = icell.gt(inode);
             
-            // Extract displacement increments for this node
-            Eigen::Vector2d u_node;
-            idx_t dof_x = pivot_x[global_node];
-            idx_t dof_y = pivot_y[global_node];
-
-            if (dof_x > 0) {
-                u_node(0) = du(dof_x-1); // x-displacement
-            } else if (dof_x < 0) {
-                u_node(0) = du(ndofs_x+ndofs_y-dof_x-1);
+            // Extract displacement increments for this node using mapping functions
+            Eigen::Vector2d u_node = Eigen::Vector2d::Zero();
+            
+            if (dof_map.pivot.x[global_node] != 0) {
+                idx_t dof_x_idx = grid_to_dof_mapping(global_node, 0, dof_map);
+                u_node(0) = du(dof_x_idx); // x-displacement
             }
 
-            if (dof_y > 0) {
-                u_node(1) = du(ndofs_x+dof_y-1); // y-displacement
-            } else if (dof_y < 0) {
-                u_node(1) = du(ndofs_x+ndofs_y+ndir_x-dof_y-1);
+            if (dof_map.pivot.y[global_node] != 0) {
+                idx_t dof_y_idx = grid_to_dof_mapping(global_node, 1, dof_map);
+                u_node(1) = du(dof_y_idx); // y-displacement
             }
 
             // Compute strain contribution: B * u_node
@@ -374,17 +469,10 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Vector3d>& sigma_p,
     const std::vector<Eigen::Vector3d>& sigma_p0,
-    const std::vector<idx_t>& pivot_x,
-    const std::vector<idx_t>& pivot_y) {
+    const DOFMapping& dof_map) {
 
-    idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-    idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-    idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
-
-    idx_t matrix_size=ndofs_x + ndofs_y + ndir_x + ndir_y;
     // Initialize internal force vector
-    Eigen::VectorXd f_int = Eigen::VectorXd::Zero(matrix_size);
+    Eigen::VectorXd f_int = Eigen::VectorXd::Zero(dof_map.total_size);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -397,20 +485,10 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
         // Loop over nodes in the cell (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
             idx_t global_node = icell.gt(inode);
-            idx_t idof_x = pivot_x[global_node];
-            idx_t idof_y = pivot_y[global_node];
-
-            idx_t pos_x, pos_y;
-
-            if (idof_x>0){
-                pos_x=idof_x-1;
-            } else if (idof_x<0) {
-                pos_x=ndofs_x + ndofs_y - idof_x-1;
-            }
-            if (idof_y>0){
-                pos_y=ndofs_x + idof_y-1;
-            } else if (idof_y<0) {
-                pos_y=ndofs_x + ndofs_y + ndir_x - idof_y-1;
+            
+            // Skip inactive nodes
+            if (dof_map.pivot.x[global_node] == 0 && dof_map.pivot.y[global_node] == 0) {
+                continue;
             }
 
             // Get B-matrix for this particle-node combination
@@ -419,9 +497,16 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
             // Compute force contributions: f = B^T * sigma * A_p
             Eigen::Vector2d f_node = B_ip.transpose() * (sigma_p[ip]-sigma_p0[ip]) * A_p;
             
-            // Add contributions to global internal force vector
-            f_int(pos_x) += f_node(0);  // x-component
-            f_int(pos_y) += f_node(1);  // y-component
+            // Add contributions to global internal force vector using mapping functions
+            if (dof_map.pivot.x[global_node] != 0) {
+                idx_t dof_x_idx = grid_to_dof_mapping(global_node, 0, dof_map);
+                f_int(dof_x_idx) += f_node(0);  // x-component
+            }
+            
+            if (dof_map.pivot.y[global_node] != 0) {
+                idx_t dof_y_idx = grid_to_dof_mapping(global_node, 1, dof_map);
+                f_int(dof_y_idx) += f_node(1);  // y-component
+            }
         }
     }
     

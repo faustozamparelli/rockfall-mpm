@@ -13,57 +13,15 @@
 #include "ElasticityAssembler.h"
 #include "LinearSolver.h"
 #include "PhaseFieldAssembler.h"
+#include "utils.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
-// Function to export simulation results for visualization
-void export_data(const particles_t& ptcls, 
-                const std::map<std::string, std::vector<double>>& grid_vars,
-                const std::string& dataDir, 
-                int time, 
-                const std::string& label = "") {
-    
-    std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
-    
-    // Export particle data to CSV
-    std::string filename = dataDir + "particles_" + time_label + ".csv";
-    std::ofstream outfile(filename);
-    ptcls.print<particles_t::output_format::csv>(outfile);
-    outfile.close();
-    std::cout << "Exported particle data to " << filename << std::endl;
-    
-    // Export grid data to VTS
-    std::string grid_filename = dataDir + "grid_" + time_label + ".vts";
-    ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars);
-    std::cout << "Exported grid data to " << grid_filename << std::endl;
-}
-class
-stepper {
-private :
-  std::vector<double> &x;
-  std::vector<double> &y;
-  std::vector<double> &ux;
-  std::vector<double> &uy;
-  
-public :
-  
-  stepper (std::vector<double> &x_, std::vector<double> &y_,
-	   std::vector<double> &ux_, std::vector<double> &uy_)
-    : x(x_), y(y_), ux(ux_), uy(uy_) {}
-  
-  /// Allow the class to be used as a function object
-  void operator() (int n) {
-
-    //update particles positions
-    x[n] += ux[n];
-    y[n] += uy[n];
-  } 
-
-};
-
-
 int main() {
 
+    /*==================================
+                USER SETTINGS
+    ====================================*/
     bool is_phase_field = false;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to false for plane strain 
@@ -71,38 +29,39 @@ int main() {
     // Set the directory path where the simulation data is stored
     std::string dataDir = "../data/Test11_fracture_gravity_and_compression/";
     std::string dataFile = dataDir + "DATA.json";
-    
-    // Load JSON file
-    nlohmann::json jfile;  
-    std::ifstream inbuf (dataFile);
-    inbuf >> jfile; 
-
-    // Initialize grid from JSON
-    quadgrid_t<std::vector<double>> grid (jfile["grid_properties"]);
-    double Ngrid_nodes;
-    Ngrid_nodes= grid.num_global_nodes ();
-    
-    
-    // Pass JSON to particles_t constructor
-    particles_t ptcls(jfile, grid);
-
-    // load grid variables and node information (bc flags)
-    std::map<std::string, std::vector<double>> grid_vars= 
-    jfile["grid_vars"].get<std::map<std::string, std::vector<double>>> ();
-    
-    std::map<std::string, std::vector<int>> node_info= 
-    jfile["node_info"].get<std::map<std::string, std::vector<int>>> ();
-    
-    // Export initial conditions (time = 0)
-    export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     // Set number of iterations
     int N_time_it{200};     // Number of time steps to simulate
     int N_ext_it{1};        // Number of outer iterations for phase field solver
     int N_int_it{1};       // Number of inner iterations for displacement solver
+    
+    /*=================================================
+                DATA LOADING and INITIALIZATION
+    ===================================================*/
+    // Load JSON file
+    nlohmann::json jfile;
+    std::ifstream inbuf(dataFile);
+    inbuf >> jfile;
 
-    std::vector<double> res_u;
+    // Initialize grid from JSON
+    quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
+    double Ngrid_nodes;
+    Ngrid_nodes = grid.num_global_nodes();
+    
+    // Pass JSON to particles_t constructor
+    particles_t ptcls(jfile, grid);
 
+    // load grid variables and node information (bc flags)
+    std::map<std::string, std::vector<double>> grid_vars=
+    jfile["grid_vars"].get<std::map<std::string, std::vector<double>>>();
+
+    std::map<std::string, std::vector<int>> node_info=
+    jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
+
+    // Export initial conditions (time = 0)
+    export_data(ptcls, grid_vars, dataDir, 0, "time");
+
+    
     // initialize particle strain from particle properties
     std::vector<Eigen::Vector3d> eps_p(ptcls.num_particles);
 
@@ -123,6 +82,9 @@ int main() {
     auto sigma_p0 = sigma_p;
 
 
+    /*===============================
+                TIME LOOP
+    =================================*/
 
     // Time stepping
     for (int time_it = 0; time_it < N_time_it; ++time_it) {
@@ -145,14 +107,9 @@ int main() {
         auto B_matrices = EL_assembler.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
         
         // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-        auto [pivot_x, pivot_y] = EL_assembler.compute_dof_mapping(ptcls, node_info);
-        
-        idx_t ndofs_x=*std::max_element(pivot_x.begin(), pivot_x.end());
-        idx_t ndofs_y=*std::max_element(pivot_y.begin(), pivot_y.end());
-        idx_t ndir_x=-*std::min_element(pivot_x.begin(), pivot_x.end());
-        idx_t ndir_y=-*std::min_element(pivot_y.begin(), pivot_y.end());
+        auto dof_map = EL_assembler.compute_dof_mapping(ptcls, node_info);
 
-        idx_t EL_matrix_size = ndofs_x + ndofs_y + ndir_x + ndir_y;
+        idx_t EL_matrix_size = dof_map.total_size;
         idx_t PF_matrix_size= num_nodes;
 
         Eigen::VectorXd u = Eigen::VectorXd::Zero(EL_matrix_size); // initialize displacement
@@ -191,30 +148,31 @@ int main() {
                 // compute constitutive matrices for all particles
                 auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                 // Assemble external force vector
-                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, pivot_x, pivot_y);
+                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
                  // Compute internal forces from particle stresses
                 std::vector<Eigen::Vector3d> zero_vec(ptcls.num_particles, Eigen::Vector3d::Zero());
                  auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p0, zero_vec,
-                                                            pivot_x, pivot_y);
+                                                            dof_map);
                 
                 // Map internal forces back to grid for visualization
                 std::vector<double> f_int_x_g(num_nodes, 0.0);
                 std::vector<double> f_int_y_g(num_nodes, 0.0);
                 
                 for (idx_t inode = 0; inode < num_nodes; ++inode) {
-                    idx_t dof_x = pivot_x[inode];
-                    idx_t dof_y = pivot_y[inode];
-                    
-                    if (dof_x > 0) {
-                        f_int_x_g[inode] = f_int[dof_x-1];  // Active DOF
-                    } else if (dof_x < 0) {
-                        f_int_x_g[inode] = f_int[ndofs_x+ndofs_y-dof_x-1];  // Dirichlet node
+                    // Skip inactive nodes
+                    if (dof_map.pivot.x[inode] == 0 && dof_map.pivot.y[inode] == 0) {
+                        continue;
                     }
                     
-                    if (dof_y > 0) {
-                        f_int_y_g[inode] = f_int[ndofs_x + dof_y-1];  // Active DOF
-                    } else if (dof_y < 0) {
-                        f_int_y_g[inode] = f_int[ndofs_x + ndofs_y + ndir_x - dof_y-1];  // Dirichlet node
+                    // Use mapping functions instead of manual calculations
+                    if (dof_map.pivot.x[inode] != 0) {
+                        idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(inode, 0, dof_map);
+                        f_int_x_g[inode] = f_int[dof_x_idx];
+                    }
+                    
+                    if (dof_map.pivot.y[inode] != 0) {
+                        idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(inode, 1, dof_map);
+                        f_int_y_g[inode] = f_int[dof_y_idx];
                     }
                 }
                 
@@ -234,7 +192,7 @@ int main() {
                     
                     // Assemble stiffness matrix
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
-                                                                                pivot_x, pivot_y);
+                                                                                dof_map);
                     
                     // Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
@@ -245,7 +203,7 @@ int main() {
 
                     // compute strain increments at particles
                     auto d_eps_p = EL_assembler.compute_strain_increments(ptcls, B_matrices, du, 
-                                                                        pivot_x, pivot_y);
+                                                                        dof_map);
                     
                     // Update particle strains and compute total stress (including initial stress)
                     for (size_t p = 0; p < ptcls.num_particles; ++p) {
@@ -257,25 +215,26 @@ int main() {
                     
                     // Compute internal forces from particle stresses
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
-                                                               pivot_x, pivot_y);
+                                                               dof_map);
                    
                     
                     for (idx_t inode = 0; inode < num_nodes; ++inode) {
-                    idx_t dof_x = pivot_x[inode];
-                    idx_t dof_y = pivot_y[inode];
-                    
-                    if (dof_x > 0) {
-                        f_int_x_g[inode] = f_int[dof_x-1];  // Active DOF
-                    } else if (dof_x < 0) {
-                        f_int_x_g[inode] = f_int[ndofs_x+ndofs_y-dof_x-1];  // Dirichlet node
+                        // Skip inactive nodes
+                        if (dof_map.pivot.x[inode] == 0 && dof_map.pivot.y[inode] == 0) {
+                            continue;
+                        }
+                        
+                        // Use mapping functions instead of manual calculations
+                        if (dof_map.pivot.x[inode] != 0) {
+                            idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(inode, 0, dof_map);
+                            f_int_x_g[inode] = f_int[dof_x_idx];
+                        }
+                        
+                        if (dof_map.pivot.y[inode] != 0) {
+                            idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(inode, 1, dof_map);
+                            f_int_y_g[inode] = f_int[dof_y_idx];
+                        }
                     }
-                    
-                    if (dof_y > 0) {
-                        f_int_y_g[inode] = f_int[ndofs_x + dof_y-1];  // Active DOF
-                    } else if (dof_y < 0) {
-                        f_int_y_g[inode] = f_int[ndofs_x + ndofs_y + ndir_x - dof_y-1];  // Dirichlet node
-                    }
-                }
                 
                 // Store internal forces in grid_vars for export
                 grid_vars["f_int_x_g"] = f_int_x_g;
@@ -302,27 +261,22 @@ int main() {
         
 
         // Store grid displacements in grid_vars for p2g transfer
-        idx_t pos_x, pos_y;
         for (size_t i = 0; i < num_nodes; ++i) {
-            idx_t idof_x = pivot_x[i];
-            idx_t idof_y = pivot_y[i];
-             if (idof_x>0){
-                pos_x=idof_x-1;
-            } else if (idof_x<0) {
-                pos_x=ndofs_x + ndofs_y - idof_x-1;
-            } else {
+            // Skip inactive nodes
+            if (dof_map.pivot.x[i] == 0 && dof_map.pivot.y[i] == 0) {
                 continue;
             }
-            if (idof_y>0){
-                pos_y=ndofs_x + idof_y-1;
-            } else if (idof_y<0) {
-                pos_y=ndofs_x + ndofs_y + ndir_x - idof_y-1;
-            } else {
-                continue;
+            
+            // Use mapping functions instead of manual calculations
+            if (dof_map.pivot.x[i] != 0) {
+                idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(i, 0, dof_map);
+                grid_vars["ux"][i] = u(dof_x_idx);
             }
-
-            grid_vars["ux"][i] = u(pos_x);
-            grid_vars["uy"][i] = u(pos_y);
+            
+            if (dof_map.pivot.y[i] != 0) {
+                idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(i, 1, dof_map);
+                grid_vars["uy"][i] = u(dof_y_idx);
+            }
         }
         
         // Grid to particles: displacement at particles
