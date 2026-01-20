@@ -27,11 +27,11 @@ int main() {
     bool is_plane_stress = false;  // Set to false for plane strain 
 
     // Set the directory path where the simulation data is stored
-    std::string dataDir = "../data/Test11_fracture_gravity_and_compression/";
+    std::string dataDir = "../data/Test12_fracture_gravity/";
     std::string dataFile = dataDir + "DATA.json";
 
     // Set number of iterations
-    int N_time_it{200};     // Number of time steps to simulate
+    int N_time_it{300};     // Number of time steps to simulate
     int N_ext_it{1};        // Number of outer iterations for phase field solver
     int N_int_it{1};       // Number of inner iterations for displacement solver
     
