@@ -25,7 +25,7 @@ INTERFACE = struct(...
 
 % Discretization parameters
 target_cell_size = 10;  % Target square cell size [m]
-gauss_points = 1;          % Gauss points per cell (1, 2, 3, 4, or 5)
+gauss_points = 2;          % Gauss points per cell (1, 2, 3, 4, or 5)
 
 % Loading conditions
 LOADING = struct('gravity', -9.81, 'traction_force',0);
@@ -39,7 +39,7 @@ CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15
 % Tower separation configuration (optional rigid part separation)
 % The gap always starts from the top of the domain and extends downwards
 TOWER_SEPARATION = struct(...
-    'enabled', true, ...                     % Enable/disable tower separation
+    'enabled', false, ...                     % Enable/disable tower separation
     'aperture_height', 180, ...               % How far down from top the gap extends [m]
     'aperture_width', 10, ...                % How deep the gap penetrates into tower [m]
     'x_front', 280);                         % X-position of front face of gap [m]

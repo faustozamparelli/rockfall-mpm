@@ -102,10 +102,9 @@ public:
 
     // Computes strains from displacement and updates particle properties
     void increment_strain(
-        const Eigen::VectorXd& u,
+        const std::map<std::string, std::vector<double>>& grid_vars,
         particles_t& p,
-        const std::vector<std::vector<BMatrix>>& B_matrices,
-        const DOFMapping& dof_map);
+        const std::vector<std::vector<BMatrix>>& B_matrices);
 
     // Computes stress from strain and updates particle stress properties
     void compute_stress(

@@ -481,10 +481,12 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
 
 // Function to compute strains from displacement and update particle properties
 void ElasticityAssembler::increment_strain(
-    const Eigen::VectorXd& u,
+    const std::map<std::string, std::vector<double>>& grid_vars,
     particles_t& p,
-    const std::vector<std::vector<BMatrix>>& B_matrices,
-    const DOFMapping& dof_map) {
+    const std::vector<std::vector<BMatrix>>& B_matrices) {
+
+    const auto& ux = grid_vars.at("ux");
+    const auto& uy = grid_vars.at("uy");
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -497,18 +499,9 @@ void ElasticityAssembler::increment_strain(
         for (int inode = 0; inode < 4; ++inode) {
             idx_t global_node = icell.gt(inode);
             
-            // Extract displacements for this node using mapping functions
-            Eigen::Vector2d u_node = Eigen::Vector2d::Zero();
-            
-            if (dof_map.pivot.x[global_node] != 0) {
-                idx_t dof_x_idx = grid_to_dof_mapping(global_node, 0, dof_map);
-                u_node(0) = u(dof_x_idx); // x-displacement
-            }
-
-            if (dof_map.pivot.y[global_node] != 0) {
-                idx_t dof_y_idx = grid_to_dof_mapping(global_node, 1, dof_map);
-                u_node(1) = u(dof_y_idx); // y-displacement
-            }
+            // Extract displacements for this node from grid_vars
+            Eigen::Vector2d u_node;
+            u_node << ux[global_node], uy[global_node];
 
             // Compute strain contribution: B * u_node
             strain += B_matrices[ip][global_node].B * u_node;

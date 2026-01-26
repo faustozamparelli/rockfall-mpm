@@ -31,7 +31,7 @@ int main() {
     std::string dataFile = dataDir + "DATA.json";
 
     // Set number of iterations
-    int N_time_it{20};     // Number of time steps to simulate
+    int N_time_it{100};     // Number of time steps to simulate
     int N_ext_it{1};       // Number of outer iterations for phase field solver
     int N_int_it{1};      // Number of inner iterations for displacement solver
     
@@ -65,6 +65,10 @@ int main() {
         ElasticityAssembler EL_assembler;
         PhaseFieldAssembler PF_assembler;
         LinearSolver linear_solver;
+        Eigen::VectorXd f_ext_0;
+        Eigen::VectorXd f_ext;
+
+
 
     /*========================================
                 STEP 2: TIME LOOP
@@ -91,9 +95,15 @@ int main() {
         idx_t PF_matrix_size= num_nodes;
 
         // 4*) Assemble external and internal force vector for elasticity problem and initialize residual
-        auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
+        if (time_it==0) {
+            f_ext_0=Eigen::VectorXd::Zero(EL_matrix_size);
+         } else {
+            f_ext_0=f_ext;
+         }
+         f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
         auto f_int_0 = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
-        Eigen::VectorXd res_u = f_ext-f_int_0; 
+        Eigen::VectorXd res_u = f_ext-f_ext_0;
+        res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
 
          /*=========================================================
@@ -135,6 +145,7 @@ int main() {
                 
                 // 4b) Initialize displacement vector
                 Eigen::VectorXd  u(EL_matrix_size);
+                u.setZero();
 
                 // Convergence tolerance
                 double tol = 1e-8;
@@ -152,7 +163,7 @@ int main() {
                     u = EL_assembler.increment_displacement(du, u, grid_vars, dof_map);
 
                     // 4f) Compute strains from displacement and update particle properties
-                    EL_assembler.increment_strain(u, ptcls, B_matrices, dof_map);
+                    EL_assembler.increment_strain(grid_vars, ptcls, B_matrices);
                     
                     // 4g) Compute stresses from updated strains and update particle properties
                     EL_assembler.compute_stress(ptcls, D_matrices);
@@ -160,8 +171,16 @@ int main() {
                     // 4h) Compute internal force increment from particle stresses
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
 
+                    // Debug output: write forces to file
+                    std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
+                    force_file << std::setw(15) << "f_ext" << std::setw(15) << "f_int" << std::setw(15) << "f_int_0" << std::endl;
+                    for (idx_t i = 0; i < f_ext.size(); ++i) {
+                        force_file << std::setw(15) << f_ext(i) << std::setw(15) << f_int(i) << std::setw(15) << f_int_0(i) << std::endl;
+                    }
+                    force_file.close();
+
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                    res_u = f_ext - f_int + f_int_0;
+                    res_u = f_ext - f_ext_0 - (f_int - f_int_0);
                     // Set Dirichlet nodes residual to zero
                     res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
