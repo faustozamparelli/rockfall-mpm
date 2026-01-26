@@ -24,117 +24,100 @@ int main() {
     ====================================*/
     bool is_phase_field = false;
     bool is_elasticity = true; 
-    bool is_plane_stress = false;  // Set to false for plane strain 
+    bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
     // Set the directory path where the simulation data is stored
-    std::string dataDir = "../data/Test12_fracture_gravity/";
+    std::string dataDir = "../data/Test00_square_gravity_and_compression/";
     std::string dataFile = dataDir + "DATA.json";
 
     // Set number of iterations
-    int N_time_it{300};     // Number of time steps to simulate
-    int N_ext_it{1};        // Number of outer iterations for phase field solver
-    int N_int_it{1};       // Number of inner iterations for displacement solver
+    int N_time_it{20};     // Number of time steps to simulate
+    int N_ext_it{1};       // Number of outer iterations for phase field solver
+    int N_int_it{1};      // Number of inner iterations for displacement solver
     
     /*=================================================
-                DATA LOADING and INITIALIZATION
+            STEP 1: DATA LOADING and INITIALIZATION
     ===================================================*/
-    // Load JSON file
+    // 1a) Load JSON file
     nlohmann::json jfile;
     std::ifstream inbuf(dataFile);
     inbuf >> jfile;
 
-    // Initialize grid from JSON
+    // 1b) Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
     double Ngrid_nodes;
     Ngrid_nodes = grid.num_global_nodes();
     
-    // Pass JSON to particles_t constructor
+    // 1c) Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
 
-    // load grid variables and node information (bc flags)
+    // 1d) Load grid variables and node information (boundary conditions)
     std::map<std::string, std::vector<double>> grid_vars=
     jfile["grid_vars"].get<std::map<std::string, std::vector<double>>>();
 
-    std::map<std::string, std::vector<int>> node_info=
+    std::map<std::string, std::vector<int>> bc_info=
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
-    // Export initial conditions (time = 0)
+    // 1e) Export initial conditions to paraview (time = 0)
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
-    
-    // initialize particle strain from particle properties
-    std::vector<Eigen::Vector3d> eps_p(ptcls.num_particles);
-
-    for (size_t p = 0; p < ptcls.num_particles; ++p) {
-        eps_p[p] << ptcls.dprops["eps_xx_p"][p], 
-                    ptcls.dprops["eps_yy_p"][p], 
-                    ptcls.dprops["gamma_xy_p"][p];
-    }
-
-    // initialize particle stress from particle properties
-    std::vector<Eigen::Vector3d> sigma_p(ptcls.num_particles);
-
-    for (size_t p = 0; p < ptcls.num_particles; ++p) {
-        sigma_p[p] << ptcls.dprops["sigma_xx_p"][p], 
-                      ptcls.dprops["sigma_yy_p"][p], 
-                      ptcls.dprops["sigma_xy_p"][p];
-    }
-    auto sigma_p0 = sigma_p;
-
-
-    /*===============================
-                TIME LOOP
-    =================================*/
-
-    // Time stepping
-    for (int time_it = 0; time_it < N_time_it; ++time_it) {
-        std::cout << "Time step " << time_it + 1 << "/" << N_time_it << std::endl;
-        
-        // 1) clean grid variables
-        for (auto& [name, values] : grid_vars) {
-            std::fill(values.begin(), values.end(), 0.0);
-        }
-
-        // 2) Create particle <-> grid connectivity
-        ptcls.init_particle_mesh ();
-        idx_t num_nodes = ptcls.grid.num_global_nodes();
-
+    //  1f) create instance of assemblers and linear solver
         ElasticityAssembler EL_assembler;
         PhaseFieldAssembler PF_assembler;
         LinearSolver linear_solver;
 
-        // 3) compute B-matrices for all particles
+    /*========================================
+                STEP 2: TIME LOOP
+    ========================================*/
+    for (int time_it = 0; time_it < N_time_it; ++time_it) {
+        std::cout << "Time step " << time_it + 1 << "/" << N_time_it << std::endl;
+        
+        // 2a) clean grid variables
+        for (auto& [name, values] : grid_vars) {
+            std::fill(values.begin(), values.end(), 0.0);
+        }
+
+        // 2b) Create particle <-> grid connectivity
+        ptcls.init_particle_mesh ();
+        idx_t num_nodes = ptcls.grid.num_global_nodes();
+
+        // 2c) compute B-matrices for all particles
         auto B_matrices = EL_assembler.compute_B_matrices(ptcls, grid_vars, Ngrid_nodes);
         
-        // 4) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-        auto dof_map = EL_assembler.compute_dof_mapping(ptcls, node_info);
+        // 2d) Compute DOF mapping once for both stiffness matrix and force vector [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
+        auto dof_map = EL_assembler.compute_dof_mapping(ptcls, bc_info);
 
         idx_t EL_matrix_size = dof_map.total_size;
         idx_t PF_matrix_size= num_nodes;
 
-        Eigen::VectorXd u = Eigen::VectorXd::Zero(EL_matrix_size); // initialize displacement
+        // 4*) Assemble external and internal force vector for elasticity problem and initialize residual
+        auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
+        auto f_int_0 = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
+        Eigen::VectorXd res_u = f_ext-f_int_0; 
 
-        // Phase field outer loop
+
+         /*=========================================================
+                STEP 3: EXTERNAL LOOP: fixed point for phase field
+          ==========================================================*/
+
         int max_ext_it = is_phase_field ? N_ext_it : 1;
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             
             if (is_phase_field) {
-                // Phase-field iterations
-                // compute phase-field forcing term by mapping the particle volume to the grid
+                // 3a) Assemble phase field right-hand side vector and map to Eigen vector
                 ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
                 auto& f_ph_vec = grid_vars["f_ph_g"];  // std::vector<double>
-
-                // Convert to Eigen::VectorXd using Map (no copying)
                 Eigen::Map<Eigen::VectorXd> f_ph(f_ph_vec.data(), f_ph_vec.size());
+
+                // 3b) Assemble phase field stiffness matrix
                 auto K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
 
-                
-                // Solve linear system K_ph * c = f_ph
+                // 3c) Solve linear system K_ph * c = f_ph
                 Eigen::VectorXd c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
                 grid_vars["ph_field_g"] = std::vector<double>(c.data(), c.data() + c.size());
-                // Map phase field from grid to particles
+                
+                // 3d) Map phase field from grid to particles
                 ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
-
 
             } else {  
                 // Set phase field to 1.0 for all particles (no damage)
@@ -142,113 +125,51 @@ int main() {
             }
             
             
-            // Elasticity inner loop
+             /*=========================================================
+                STEP 4: INTERNAL LOOP: fixed point for elasticity
+              ==========================================================*/
             if (is_elasticity) {
                  
-                // compute constitutive matrices for all particles
+                // 4a) compute constitutive matrices for all particles
                 auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
-                // Assemble external force vector
-                auto f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
-                 // Compute internal forces from particle stresses
-                std::vector<Eigen::Vector3d> zero_vec(ptcls.num_particles, Eigen::Vector3d::Zero());
-                 auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p0, zero_vec,
-                                                            dof_map);
                 
-                // Map internal forces back to grid for visualization
-                std::vector<double> f_int_x_g(num_nodes, 0.0);
-                std::vector<double> f_int_y_g(num_nodes, 0.0);
-                
-                for (idx_t inode = 0; inode < num_nodes; ++inode) {
-                    // Skip inactive nodes
-                    if (dof_map.pivot.x[inode] == 0 && dof_map.pivot.y[inode] == 0) {
-                        continue;
-                    }
-                    
-                    // Use mapping functions instead of manual calculations
-                    if (dof_map.pivot.x[inode] != 0) {
-                        idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(inode, 0, dof_map);
-                        f_int_x_g[inode] = f_int[dof_x_idx];
-                    }
-                    
-                    if (dof_map.pivot.y[inode] != 0) {
-                        idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(inode, 1, dof_map);
-                        f_int_y_g[inode] = f_int[dof_y_idx];
-                    }
-                }
-                
-                // Store internal forces in grid_vars for export
-                grid_vars["f_int_x_g"] = f_int_x_g;
-                grid_vars["f_int_y_g"] = f_int_y_g;
-                
-                // Compute residual
-                Eigen::VectorXd res_u = f_ext - f_int;
+                // 4b) Initialize displacement vector
+                Eigen::VectorXd  u(EL_matrix_size);
 
-                
                 // Convergence tolerance
                 double tol = 1e-8;
                 
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
                     
-                    // Assemble stiffness matrix
-                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices,
-                                                                                dof_map);
+                    // 4c) Assemble stiffness matrix
+                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, dof_map);
                     
-                    // Solve linear system K * du = res_u
+                    // 4d) Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
                 
+                    // 4e) Update displacements and store in grid_vars
+                    u = EL_assembler.increment_displacement(du, u, grid_vars, dof_map);
 
-                    // Update displacements on the grid
-                    u += du;
-
-                    // compute strain increments at particles
-                    auto d_eps_p = EL_assembler.compute_strain_increments(ptcls, B_matrices, du, 
-                                                                        dof_map);
+                    // 4f) Compute strains from displacement and update particle properties
+                    EL_assembler.increment_strain(u, ptcls, B_matrices, dof_map);
                     
-                    // Update particle strains and compute total stress (including initial stress)
-                    for (size_t p = 0; p < ptcls.num_particles; ++p) {
-                        eps_p[p] += d_eps_p[p];
-                        
-                        // Total stress = initial stress + elastic stress from strain
-                        sigma_p[p] = D_matrices[p] * eps_p[p];
-                    }
+                    // 4g) Compute stresses from updated strains and update particle properties
+                    EL_assembler.compute_stress(ptcls, D_matrices);
                     
-                    // Compute internal forces from particle stresses
-                    auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, sigma_p, sigma_p0,
-                                                               dof_map);
-                   
-                    
-                    for (idx_t inode = 0; inode < num_nodes; ++inode) {
-                        // Skip inactive nodes
-                        if (dof_map.pivot.x[inode] == 0 && dof_map.pivot.y[inode] == 0) {
-                            continue;
-                        }
-                        
-                        // Use mapping functions instead of manual calculations
-                        if (dof_map.pivot.x[inode] != 0) {
-                            idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(inode, 0, dof_map);
-                            f_int_x_g[inode] = f_int[dof_x_idx];
-                        }
-                        
-                        if (dof_map.pivot.y[inode] != 0) {
-                            idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(inode, 1, dof_map);
-                            f_int_y_g[inode] = f_int[dof_y_idx];
-                        }
-                    }
-                
-                // Store internal forces in grid_vars for export
-                grid_vars["f_int_x_g"] = f_int_x_g;
-                grid_vars["f_int_y_g"] = f_int_y_g;
+                    // 4h) Compute internal force increment from particle stresses
+                    auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
 
-                // Compute residual
-                res_u = f_ext - f_int;
+                    // 4i) Compute residual on degrees of freedom and map to Eigen vector
+                    res_u = f_ext - f_int + f_int_0;
+                    // Set Dirichlet nodes residual to zero
+                    res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
+                    // 4j) Check convergence
+                    double res_norm = res_u.norm();  // L2 norm
+                    std::cout << "  Residual norm: " << res_norm << std::endl;
 
-                // Check convergence
-                double res_norm = res_u.norm();  // L2 norm
-                std::cout << "  Residual norm: " << res_norm << std::endl;
-
-                if (res_norm < tol) {
+                    if (res_norm < tol) {
                         std::cout << " Inner solver converged after " << int_it + 1 << " iterations!" << std::endl;
                         break;
                     }
@@ -259,26 +180,6 @@ int main() {
             // TODO: phase field update             
         }
         
-
-        // Store grid displacements in grid_vars for p2g transfer
-        for (size_t i = 0; i < num_nodes; ++i) {
-            // Skip inactive nodes
-            if (dof_map.pivot.x[i] == 0 && dof_map.pivot.y[i] == 0) {
-                continue;
-            }
-            
-            // Use mapping functions instead of manual calculations
-            if (dof_map.pivot.x[i] != 0) {
-                idx_t dof_x_idx = EL_assembler.grid_to_dof_mapping(i, 0, dof_map);
-                grid_vars["ux"][i] = u(dof_x_idx);
-            }
-            
-            if (dof_map.pivot.y[i] != 0) {
-                idx_t dof_y_idx = EL_assembler.grid_to_dof_mapping(i, 1, dof_map);
-                grid_vars["uy"][i] = u(dof_y_idx);
-            }
-        }
-        
         // Grid to particles: displacement at particles
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
 
@@ -287,10 +188,11 @@ int main() {
         for (size_t p = 0; p < ptcls.num_particles; ++p) {
             step(p);
         }
-        
+      
         // Export simulation results for visualization
         export_data(ptcls, grid_vars, dataDir, time_it + 1, "time");
         
-    } 
+    } // End time loop
+    
     return 0;
 }

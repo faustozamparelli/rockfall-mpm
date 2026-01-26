@@ -3,18 +3,22 @@
 
 echo "Building and running TWINFALL..."
 
-# Note: Files should auto-save when you switch focus to terminal (if auto-save is enabled)
-echo "Starting build process..."
+# Create build directory if it doesn't exist
+if [ ! -d "build" ]; then
+    echo "Creating build directory..."
+    mkdir build
+fi
 
-# Clean and build
-rm -rf build
-mkdir build
 cd build || exit 1
 
-echo "Configuring with CMake..."
-cmake .. -DCMAKE_BUILD_TYPE=Debug
+# Configure with CMake (only if needed)
+if [ ! -f "CMakeCache.txt" ]; then
+    echo "Configuring with CMake..."
+    cmake .. -DCMAKE_BUILD_TYPE=Debug
+fi
 
-echo "Building..."
+# Incremental build (only compiles changed files)
+echo "Building (incremental)..."
 cmake --build .
 
 if [ $? -eq 0 ]; then

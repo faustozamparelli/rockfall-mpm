@@ -15,8 +15,8 @@ DOMAIN.max_y = DOMAIN.min_y + DOMAIN.clay_height + DOMAIN.tower_height;
 
 % Material properties
 MATERIAL = struct(...
-    'rigid', struct('E', 29.4e9, 'nu', 0.3, 'rho', 7800), ...   % Rigid material (conglomerate-like)
-    'soft', struct('E', 0.8e9, 'nu', 0.48, 'rho', 1100));       % Soft material (clay-like)
+    'rigid', struct('E', 30e9, 'nu', 0.25, 'rho', 2500), ...   % Rigid material (conglomerate-like)
+    'soft', struct('E', 0.1e9, 'nu', 0.3, 'rho', 2500));       % Soft material (clay-like)
 
 % Material interface configuration - Two lines defining soft zone (sandwich structure)
 INTERFACE = struct(...

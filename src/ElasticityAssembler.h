@@ -93,18 +93,29 @@ public:
         const std::vector<Eigen::Matrix3d>& D_matrices,
         const DOFMapping& dof_map);
 
-    // Computes strain increments at particles from displacement increments
-    std::vector<Eigen::Vector3d> compute_strain_increments(
-        particles_t& p,
-        const std::vector<std::vector<BMatrix>>& B_matrices,
+    // Increments displacement and stores it in grid_vars, returns updated displacement vector
+    Eigen::VectorXd increment_displacement(
         const Eigen::VectorXd& du,
+        Eigen::VectorXd& u,
+        std::map<std::string, std::vector<double>>& grid_vars,
         const DOFMapping& dof_map);
 
-    // Computes internal forces from particle stresses
+    // Computes strains from displacement and updates particle properties
+    void increment_strain(
+        const Eigen::VectorXd& u,
+        particles_t& p,
+        const std::vector<std::vector<BMatrix>>& B_matrices,
+        const DOFMapping& dof_map);
+
+    // Computes stress from strain and updates particle stress properties
+    void compute_stress(
+        particles_t& p,
+        const std::vector<Eigen::Matrix3d>& D_matrices);
+
+    // Computes internal force increment from particle stresses in ptcls.dprops
     Eigen::VectorXd compute_internal_forces(
         particles_t& p,
         const std::vector<std::vector<BMatrix>>& B_matrices,
-        const std::vector<Eigen::Vector3d>& sigma_p,
-        const std::vector<Eigen::Vector3d>& sigma_p0,
+        std::map<std::string, std::vector<double>>& grid_vars,
         const DOFMapping& dof_map);
 };

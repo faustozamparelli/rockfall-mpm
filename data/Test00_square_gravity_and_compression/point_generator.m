@@ -1,131 +1,101 @@
-%% MPM Material Point Generator - Square Gravity Test Case
-% This script generates material points and boundary conditions for MPM simulations
-% Simple rectangular domain with material interface
-%
-% QUICK START EXAMPLES:
-%
-% 1. Soft material above, rigid below (overburden on bedrock):
-%    MATERIAL_CONFIG.pattern = 'soft_above_rigid';
-%
-% 2. Rigid material above, soft below (rigid layer on soft foundation):
-%    MATERIAL_CONFIG.pattern = 'rigid_above_soft';
-%
-% 3. Adjust interface geometry:
-%    MATERIAL_CONFIG.interface_slope = 0.3;   % Steeper interface
-%    MATERIAL_CONFIG.interface_offset = 0.1;  % Higher starting point
-%
-clear all; close all; clc;
+%% MPM Material Point Generator - Compact Version
+% Generates material points and boundary conditions for square domain simulation
+clear; clc;
 
-%% ========================================================================
-%%                        USER CONFIGURATION
-%% ========================================================================
+%% =============================================================================
+%%                              CONFIGURATION
+%% =============================================================================
 
-%% 1. DOMAIN GEOMETRY AND MATERIAL PROPERTIES
-% Define the physical domain and material properties
-DOMAIN = struct();
+% Domain geometry
+DOMAIN = struct('sizex', 260, 'sizey', 340, 'min_x', 100, 'min_y', 0);
+DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
+DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
 
-% Physical domain bounding box (overall extent)
-DOMAIN.size = 0.9;                    % Overall domain size [m]
-DOMAIN.min_x = 0.3;                   % Left boundary [m]  
-DOMAIN.max_x = 0.3 + DOMAIN.size;     % Right boundary [m]
-DOMAIN.min_y = 0.001;                 % Bottom boundary [m]
-DOMAIN.max_y = 0.001 + DOMAIN.size;   % Top boundary [m]
+% Material properties
+MATERIAL = struct(...
+    'rigid', struct('E', 29.4e9, 'nu', 0.27, 'rho', 2600), ...
+    'soft', struct('E', 0.8e9, 'nu', 0.24, 'rho', 2300));
 
-% MATERIAL CONFIGURATION - Easy to customize!
-MATERIAL_CONFIG = struct();
-MATERIAL_CONFIG.pattern = 'soft_above_rigid';     % Options: 'soft_above_rigid' or 'rigid_above_soft'
-MATERIAL_CONFIG.interface_slope = 0.4;            % Slope of interface line (0 = horizontal)
-MATERIAL_CONFIG.interface_offset = 0.1;           % Vertical position of interface [m from bottom]
+% Material interface configuration
+INTERFACE = struct(...
+    'pattern', 'sandwich', ...              % Options: 'soft_above_rigid', 'rigid_above_soft', 'sandwich'
+    'slope', 0.4, 'offset', 0.1, ...               % Single interface: y = offset + slope * x
+    'lower_slope', -0.4528, 'lower_offset', 185.283, ...   % Sandwich: lower boundary
+    'upper_slope', -0.4528, 'upper_offset', 205.283);      % Sandwich: upper boundary
 
-% Material properties for different zones
-MATERIAL = struct();
-MATERIAL.rigid.E = 2e11;      % Young's modulus [Pa]
-MATERIAL.rigid.nu = 0.3;      % Poisson's ratio [-]
-MATERIAL.rigid.rho = 7800;    % Density [kg/m³]
+% Discretization parameters
+target_cell_size = 10;  % Target square cell size [m]
+gauss_points = 1;          % Gauss points per cell (1, 2, 3, 4, or 5)
 
-MATERIAL.soft.E = 1e6;        % Young's modulus [Pa]
-MATERIAL.soft.nu = 0.48;      % Poisson's ratio [-]
-MATERIAL.soft.rho = 1100;     % Density [kg/m³]
+% Loading conditions
+LOADING = struct('gravity', -9.81, 'traction_force',0);
 
-%% 2. COMPUTATIONAL GRID SETUP
-% Grid should extend beyond material domain to avoid boundary issues
-GRID = struct();
-GRID.min_x = 0.0;       % Grid left boundary [m]
-GRID.max_x = 1.5;       % Grid right boundary [m] 
-GRID.min_y = 0.0;       % Grid bottom boundary [m]
-GRID.max_y = 1.5;       % Grid top boundary [m]
-GRID.Nx = 10;           % Number of cells in x-direction
-GRID.Ny = 10;           % Number of cells in y-direction
+% Boundary conditions
+BOUNDARY = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
-%% 3. MATERIAL DISCRETIZATION
-% Control density of material points
-DISCRETIZATION = struct();
-DISCRETIZATION.material_cells_x = 12;   % Material subdivision in x
-DISCRETIZATION.material_cells_y = 12;   % Material subdivision in y  
-DISCRETIZATION.gauss_points = 2;       % Gauss points per cell (1, 2, 3, 4, or 5)
+% Cave/hole configuration (optional material removal)
+CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15);
 
-%% 4. LOADING CONDITIONS
-LOADING = struct();
-LOADING.gravity = -0*9.81;          % Gravitational acceleration [m/s²]
-LOADING.traction_force = -1000;       % Applied traction force [N] on top surface
+% Tower separation configuration (optional rigid part separation)
+% The gap always starts from the top of the domain and extends downwards
+TOWER_SEPARATION = struct(...
+    'enabled', true, ...                     % Enable/disable tower separation
+    'aperture_height', 180, ...               % How far down from top the gap extends [m]
+    'aperture_width', 10, ...                % How deep the gap penetrates into tower [m]
+    'x_front', 280);                         % X-position of front face of gap [m]
 
-%% 5. BOUNDARY CONDITIONS
-% Define which boundaries are constrained
-BOUNDARY = struct();
-BOUNDARY.fix_bottom_x = true;     % Fix bottom boundary in x-direction
-BOUNDARY.fix_bottom_y = true;     % Fix bottom boundary in y-direction
+% Phase field parameters (for fracture mechanics)
+PHASE_FIELD = struct('length_scale', 1e-3, 'degradation', 0, 'energy_release', 1);
 
-%% ========================================================================
-%%                     COMPUTATIONAL SECTION
-%% ========================================================================
+%% =============================================================================
+%%                           COMPUTATION
+%% =============================================================================
 
-%% Calculate derived parameters
-% Grid spacing
-GRID.hx = (GRID.max_x - GRID.min_x) / GRID.Nx;
-GRID.hy = (GRID.max_y - GRID.min_y) / GRID.Ny;
+% Calculate discretization
+domain_width = DOMAIN.max_x - DOMAIN.min_x;
+domain_height = DOMAIN.max_y - DOMAIN.min_y;
+cells_x = round(domain_width / target_cell_size);
+cells_y = round(domain_height / target_cell_size);
+hx = domain_width / cells_x;
+hy = domain_height / cells_y;
 
-%% Generate material points using Gauss quadrature
-fprintf('Generating material points...\n');
-fprintf('Material domain: [%.3f, %.3f] x [%.3f, %.3f]\n', ...
-        DOMAIN.min_x, DOMAIN.max_x, DOMAIN.min_y, DOMAIN.max_y);
-fprintf('Discretization: %dx%d cells with %d Gauss points each\n', ...
-        DISCRETIZATION.material_cells_x, DISCRETIZATION.material_cells_y, ...
-        DISCRETIZATION.gauss_points^2);
+fprintf('Discretization: %dx%d cells, cell size: %.3fx%.3f m\n', cells_x, cells_y, hx, hy);
 
-% Get Gauss quadrature points and weights
-[gauss_points_1d, gauss_weights_1d] = get_gauss_quadrature(DISCRETIZATION.gauss_points);
+% Setup computational grid (with buffer zones)
+buffer_cells = max(2, ceil(DOMAIN.min_x / hx));  % Symmetric buffer
+GRID = struct(...
+    'min_x', 0, 'min_y', 0, ...
+    'max_x', DOMAIN.max_x + buffer_cells * hx, ...
+    'max_y', DOMAIN.max_y + 3 * hy, ...
+    'hx', hx, 'hy', hy);
+GRID.Nx = round((GRID.max_x - GRID.min_x) / GRID.hx);
+GRID.Ny = round((GRID.max_y - GRID.min_y) / GRID.hy);
 
-% Initialize arrays for material points
-mat_points = [];
-gauss_weights = [];
+% Generate material points using Gauss quadrature
+[gauss_1d, weights_1d] = get_gauss_quadrature(gauss_points);
+mat_points = []; gauss_weights = [];
 
-% Generate material points within the material domain
-for i = 1:DISCRETIZATION.material_cells_x
-    for j = 1:DISCRETIZATION.material_cells_y
-        % Cell boundaries within material domain
-        x_left = DOMAIN.min_x + (i-1) * (DOMAIN.max_x - DOMAIN.min_x) / DISCRETIZATION.material_cells_x;
-        x_right = DOMAIN.min_x + i * (DOMAIN.max_x - DOMAIN.min_x) / DISCRETIZATION.material_cells_x;
-        y_bottom = DOMAIN.min_y + (j-1) * (DOMAIN.max_y - DOMAIN.min_y) / DISCRETIZATION.material_cells_y;
-        y_top = DOMAIN.min_y + j * (DOMAIN.max_y - DOMAIN.min_y) / DISCRETIZATION.material_cells_y;
+for i = 1:cells_x
+    for j = 1:cells_y
+        % Cell boundaries
+        x_left = DOMAIN.min_x + (i-1) * hx;
+        x_right = x_left + hx;
+        y_bottom = DOMAIN.min_y + (j-1) * hy;
+        y_top = y_bottom + hy;
         
-        % Cell center and half-widths
+        % Cell center
         x_center = (x_left + x_right) / 2;
         y_center = (y_bottom + y_top) / 2;
-        dx_half = (x_right - x_left) / 2;
-        dy_half = (y_top - y_bottom) / 2;
         
-        % Place Gauss points in this cell
-        for ig = 1:DISCRETIZATION.gauss_points
-            for jg = 1:DISCRETIZATION.gauss_points
-                x_gauss = x_center + gauss_points_1d(ig) * dx_half;
-                y_gauss = y_center + gauss_points_1d(jg) * dy_half;
+        % Place Gauss points in cell
+        for ig = 1:gauss_points
+            for jg = 1:gauss_points
+                x = x_center + gauss_1d(ig) * hx/2;
+                y = y_center + gauss_1d(jg) * hy/2;
                 
-                mat_points = [mat_points; x_gauss, y_gauss];
-                
-                % Gauss weight for this point (includes Jacobian transformation)
-                jacobian = dx_half * dy_half;  % |J| = dx/2 * dy/2
-                weight = jacobian * gauss_weights_1d(ig) * gauss_weights_1d(jg);
-                gauss_weights = [gauss_weights; weight];
+                mat_points = [mat_points; x, y];
+                jacobian = hx * hy / 4;  % |J| = dx/2 * dy/2
+                gauss_weights = [gauss_weights; jacobian * weights_1d(ig) * weights_1d(jg)];
             end
         end
     end
@@ -134,190 +104,209 @@ end
 NP = size(mat_points, 1);
 fprintf('Generated %d material points\n', NP);
 
-%% Create computational grid
+% Remove material points in cave region (if enabled)
+if CAVE.enabled
+    % Calculate distance from cave center
+    dx = mat_points(:,1) - CAVE.center_x;
+    dy = mat_points(:,2) - CAVE.center_y;
+    dist = sqrt(dx.^2 + dy.^2);
+    
+    % Remove all points within the circular cave region
+    in_cave = (dist < CAVE.radius);
+    
+    % Remove points and their weights
+    mat_points(in_cave, :) = [];
+    gauss_weights(in_cave) = [];
+    
+    fprintf('Removed %d points in cave region\n', sum(in_cave));
+    NP = size(mat_points, 1);
+    fprintf('Remaining material points: %d\n', NP);
+end
+
+% Remove material points in tower separation (if enabled)
+if TOWER_SEPARATION.enabled
+    % Gap starts from top of domain and extends downwards
+    x_back = TOWER_SEPARATION.x_front - TOWER_SEPARATION.aperture_width;
+    x_front = TOWER_SEPARATION.x_front;
+    y_top = DOMAIN.max_y;
+    y_bottom = DOMAIN.max_y - TOWER_SEPARATION.aperture_height;
+    
+    % Identify points in the vertical gap region
+    % The gap extends from x_back to x_front (width/depth into tower)
+    % and from y_bottom to y_top (height, starting from top going down)
+    in_aperture_x = (mat_points(:,1) >= x_back) & (mat_points(:,1) <= x_front);
+    in_aperture_y = (mat_points(:,2) >= y_bottom) & (mat_points(:,2) <= y_top);
+    in_separation = in_aperture_x & in_aperture_y;
+    
+    % Remove points in the vertical gap
+    mat_points(in_separation, :) = [];
+    gauss_weights(in_separation) = [];
+    
+    fprintf('Tower separation: Removed %d points in vertical gap (from top at y=%.1f down to y=%.1f)\n', ...
+            sum(in_separation), y_top, y_bottom);
+    NP = size(mat_points, 1);
+    fprintf('Remaining material points: %d\n', NP);
+end
+
+% Assign material properties based on interface pattern
+switch INTERFACE.pattern
+    case 'sandwich'
+        % Calculate both interface lines
+        lower_interface_y = INTERFACE.lower_offset + INTERFACE.lower_slope * mat_points(:,1);
+        upper_interface_y = INTERFACE.upper_offset + INTERFACE.upper_slope * mat_points(:,1);
+        % Soft zone exists only where upper line is above lower line
+        is_soft = (mat_points(:,2) > lower_interface_y) & (mat_points(:,2) < upper_interface_y) & (upper_interface_y > lower_interface_y);
+        is_rigid = ~is_soft;
+    case 'rigid_above_soft'
+        interface_y = INTERFACE.offset + INTERFACE.slope * mat_points(:,1);
+        is_rigid = mat_points(:,2) > interface_y;
+        is_soft = ~is_rigid;
+    case 'soft_above_rigid'
+        interface_y = INTERFACE.offset + INTERFACE.slope * mat_points(:,1);
+        is_soft = mat_points(:,2) > interface_y;
+        is_rigid = ~is_soft;
+end
+is_soft = ~is_rigid;
+
+% Material property arrays
+E = zeros(NP,1); nu = zeros(NP,1); rho = zeros(NP,1);
+E(is_rigid) = MATERIAL.rigid.E; nu(is_rigid) = MATERIAL.rigid.nu; rho(is_rigid) = MATERIAL.rigid.rho;
+E(is_soft) = MATERIAL.soft.E; nu(is_soft) = MATERIAL.soft.nu; rho(is_soft) = MATERIAL.soft.rho;
+
+fprintf('Material points: %d rigid (%.1f%%), %d soft (%.1f%%)\n', ...
+        sum(is_rigid), 100*sum(is_rigid)/NP, sum(is_soft), 100*sum(is_soft)/NP);
+
+% Apply loading conditions
+tp_x = zeros(NP,1); tp_y = zeros(NP,1);           % Traction forces
+bp_x = zeros(NP,1); bp_y = LOADING.gravity * rho; % Body forces
+sigma_xx_p = zeros(NP,1); sigma_yy_p = zeros(NP,1); sigma_xy_p = zeros(NP,1);
+eps_xx_p = zeros(NP,1); eps_yy_p = zeros(NP,1); gamma_xy_p = zeros(NP,1);
+
+% Apply traction force to top surface
+if LOADING.traction_force ~= 0
+    is_top = (mat_points(:,2) == max(mat_points(:,2)));
+    tp_y(is_top) = LOADING.traction_force;
+    fprintf('Applied traction force %.1f N to %d top particles\n', LOADING.traction_force, sum(is_top));
+end
+
+% Setup grid nodes and boundary conditions
 x_g = GRID.min_x : GRID.hx : GRID.max_x;
 y_g = GRID.min_y : GRID.hy : GRID.max_y;
 [Xg, Yg] = meshgrid(x_g, y_g);
 
-%% Assign material properties based on spatial distribution
-fprintf('Assigning material properties...\n');
-fprintf('Material pattern: %s\n', MATERIAL_CONFIG.pattern);
-
-% Initialize material arrays
-E = zeros(NP, 1);
-nu = zeros(NP, 1);
-rho = zeros(NP, 1);
-
-% Define material interface based on configuration
-interface_y = MATERIAL_CONFIG.interface_offset + MATERIAL_CONFIG.interface_slope * mat_points(:,1);
-
-% Assign materials based on pattern
-switch MATERIAL_CONFIG.pattern
-    case 'soft_above_rigid'
-        % Soft material above interface, rigid below
-        is_soft = mat_points(:,2) > interface_y;
-        is_rigid = ~is_soft;
-        
-    case 'rigid_above_soft'
-        % Rigid material above interface, soft below
-        is_rigid = mat_points(:,2) > interface_y;
-        is_soft = ~is_rigid;
-        
-    otherwise
-        error('Unknown material pattern: %s. Use ''soft_above_rigid'' or ''rigid_above_soft''', MATERIAL_CONFIG.pattern);
-end
-
-% Apply material properties
-E(is_rigid) = MATERIAL.rigid.E;
-nu(is_rigid) = MATERIAL.rigid.nu;
-rho(is_rigid) = MATERIAL.rigid.rho;
-
-E(is_soft) = MATERIAL.soft.E;
-nu(is_soft) = MATERIAL.soft.nu;
-rho(is_soft) = MATERIAL.soft.rho;
-
-% Print material distribution statistics
-fprintf('Material distribution:\n');
-fprintf('  - Rigid particles: %d (%.1f%%)\n', sum(is_rigid), 100*sum(is_rigid)/NP);
-fprintf('  - Soft particles: %d (%.1f%%)\n', sum(is_soft), 100*sum(is_soft)/NP);
-
-%% Apply loading conditions
-
-% Initialize force arrays
-tp_x = zeros(NP, 1);  % Traction forces in x
-tp_y = zeros(NP, 1);  % Traction forces in y
-bp_x = zeros(NP, 1);  % Body forces in x (typically zero)
-bp_y = LOADING.gravity * rho;  % Gravitational body forces
-
-% Apply traction force to upper layer particles
-is_upper_layer = (mat_points(:,2) == max(mat_points(:,2)));
-if LOADING.traction_force ~= 0
-    tp_y(is_upper_layer) = LOADING.traction_force;
-    fprintf('Applied traction force %.2f N to %d particles on top surface\n', ...
-            LOADING.traction_force, sum(is_upper_layer));
-end
-
-%% Initialize state variables
-% Initialize stress and strain to zero
-sigma = zeros(NP, 3);    % [sigma_xx, sigma_yy, sigma_xy]
-epsilon = zeros(NP, 3);  % [eps_xx, eps_yy, gamma_xy]
-%% ========================================================================
-%%                        VISUALIZATION
-%% ========================================================================
-
-fprintf('Creating visualization...\n');
-
-figure('Position', [100, 100, 1200, 500]);
-
-% Plot 1: Material points colored by material type
-subplot(1, 2, 1);
-
-% Create material type indicator for visualization
-material_type = ones(NP, 1);  % 1 = rigid (default)
-material_type(is_soft) = 2;  % 2 = soft
-
-% Color materials: rigid=blue, soft=red
-colors = [0 0 1; 1 0 0];  % [blue; red]
-scatter(mat_points(:,1), mat_points(:,2), 60, material_type, 'filled', 'MarkerEdgeColor', 'k', 'LineWidth', 0.5);
-axis equal; 
-title(sprintf('Material Distribution (%s)', MATERIAL_CONFIG.pattern));
-xlabel('x [m]'); ylabel('y [m]');
-colormap(gca, colors);
-c = colorbar;
-c.Ticks = [1.25, 1.75];
-c.TickLabels = {'Rigid', 'Soft'};
-
-% Set axis limits to focus on the material domain
-xlim([DOMAIN.min_x - 0.1, DOMAIN.max_x + 0.1]);
-ylim([DOMAIN.min_y - 0.1, DOMAIN.max_y + 0.1]);
-grid on;
-
-% Add material interface line
-hold on;
-x_interface = linspace(DOMAIN.min_x, DOMAIN.max_x, 100);
-y_interface = MATERIAL_CONFIG.interface_offset + MATERIAL_CONFIG.interface_slope * x_interface;
-
-% Only show interface where it's within the domain
-valid_interface = y_interface >= DOMAIN.min_y & y_interface <= DOMAIN.max_y;
-if any(valid_interface)
-    plot(x_interface(valid_interface), y_interface(valid_interface), 'k--', 'LineWidth', 3);
-end
-
-% Plot 2: Applied forces
-subplot(1, 2, 2);
-scatter(mat_points(:,1), mat_points(:,2), 40, 'k', 'filled', 'MarkerFaceAlpha', 0.6);
-hold on;
-
-% Initialize legend entries
-legend_entries = {'Material Points'};
-
-% Show particles with applied traction forces
-traction_particles = (tp_y ~= 0) | (tp_x ~= 0);
-if any(traction_particles)
-    scatter(mat_points(traction_particles,1), mat_points(traction_particles,2), ...
-            80, 'r', 'filled', 'MarkerEdgeColor', 'k');
-    legend_entries{end+1} = 'Traction Forces';
-end
-
-% Show boundary conditions
-if BOUNDARY.fix_bottom_x || BOUNDARY.fix_bottom_y
-    bottom_particles = mat_points(:,2) == min(mat_points(:,2));
-    scatter(mat_points(bottom_particles,1), mat_points(bottom_particles,2), ...
-            80, 'b', 's', 'filled', 'MarkerEdgeColor', 'k');
-    legend_entries{end+1} = 'Fixed Boundaries';
-end
-
-axis equal; grid on;
-xlim([DOMAIN.min_x - 0.1, DOMAIN.max_x + 0.1]);
-ylim([DOMAIN.min_y - 0.1, DOMAIN.max_y + 0.1]);
-title('Loading and Boundary Conditions');
-xlabel('x [m]'); ylabel('y [m]');
-
-% Only create legend if we have additional entries beyond material points
-if length(legend_entries) > 1
-    legend(legend_entries, 'Location', 'best');
-end
-hold off;
-
-%% ========================================================================
-%%                    BOUNDARY CONDITIONS SETUP
-%% ========================================================================
-
-fprintf('Setting up boundary conditions...\n');
-
-% Create boundary condition vectors for grid nodes
-% bc_x: 0 = free in x-direction, 1 = constrained in x-direction  
-% bc_y: 0 = free in y-direction, 1 = constrained in y-direction
 bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 
-% Apply boundary conditions based on user settings
+% Apply boundary conditions
+if BOUNDARY.fix_bottom_x, bc_x(Yg(:) == GRID.min_y) = int32(1); end
+if BOUNDARY.fix_bottom_y, bc_y(Yg(:) == GRID.min_y) = int32(1); end
+
+
+%% =============================================================================
+%%                            VISUALIZATION
+%% =============================================================================
+
+% Create visualization
+figure('Position', [100, 100, 1000, 500]);
+
+% Plot 1: Material distribution
+subplot(1,2,1);
+material_type = is_rigid + 1;  % 1=soft, 2=rigid
+colors = [1 0 0; 0 0 1];  % red=soft, blue=rigid
+scatter(mat_points(:,1), mat_points(:,2), 50, material_type, 'filled', 'MarkerEdgeColor', 'k', 'LineWidth', 0.3);
+colormap(gca, colors); 
+c = colorbar; c.Ticks = [1.25, 1.75]; c.TickLabels = {'Soft', 'Rigid'};
+hold on;
+
+% Add interface line(s) based on pattern
+x_int = linspace(DOMAIN.min_x, DOMAIN.max_x, 100);
+switch INTERFACE.pattern
+    case 'sandwich'
+        % Plot both interface lines
+        y_lower = INTERFACE.lower_offset + INTERFACE.lower_slope * x_int;
+        y_upper = INTERFACE.upper_offset + INTERFACE.upper_slope * x_int;
+        plot(x_int, y_lower, 'k--', 'LineWidth', 2, 'DisplayName', 'Lower Interface');
+        plot(x_int, y_upper, 'k--', 'LineWidth', 2, 'DisplayName', 'Upper Interface');
+    otherwise
+        % Plot single interface line (for backward compatibility)
+        y_int = INTERFACE.offset + INTERFACE.slope * x_int;
+        plot(x_int, y_int, 'k--', 'LineWidth', 2, 'DisplayName', 'Interface');
+end
+
+% Add cave outline (if enabled)
+if CAVE.enabled
+    theta = linspace(0, 2*pi, 100);
+    cave_x = CAVE.center_x + CAVE.radius * cos(theta);
+    cave_y = CAVE.center_y + CAVE.radius * sin(theta);
+    plot(cave_x, cave_y, 'm-', 'LineWidth', 2, 'DisplayName', 'Cave');
+end
+
+% Add tower separation outline (if enabled)
+if TOWER_SEPARATION.enabled
+    x_back = TOWER_SEPARATION.x_front - TOWER_SEPARATION.aperture_width;
+    x_front = TOWER_SEPARATION.x_front;
+    y_top = DOMAIN.max_y;
+    y_bottom = DOMAIN.max_y - TOWER_SEPARATION.aperture_height;
+    
+    % Draw the vertical gap region (rectangle)
+    gap_x = [x_back, x_front, x_front, x_back, x_back];
+    gap_y = [y_bottom, y_bottom, y_top, y_top, y_bottom];
+    plot(gap_x, gap_y, 'g-', 'LineWidth', 2, 'DisplayName', 'Tower Separation');
+end
+
+axis equal; grid on;
+title(sprintf('Material Distribution (%s)', INTERFACE.pattern));
+xlabel('x [m]'); ylabel('y [m]');
+
+% Plot 2: Boundary conditions
+subplot(1,2,2);
+scatter(mat_points(:,1), mat_points(:,2), 30, 'k', 'filled', 'MarkerFaceAlpha', 0.6);
+hold on;
+
+legend_handles = []; legend_entries = {};
+
+% Show boundary condition particles
+tolerance_x = GRID.hx / 2; tolerance_y = GRID.hy / 2;
+
+% Y-fixed particles
+y_fixed = false(NP,1);
 if BOUNDARY.fix_bottom_y
-    % Fix bottom boundary in y-direction (y = GRID.min_y)
-    bottom_nodes = (Yg(:) == GRID.min_y);
-    bc_y(bottom_nodes) = int32(1);
-    fprintf('Fixed %d nodes in y-direction (bottom boundary)\n', sum(bottom_nodes));
+    y_fixed = y_fixed | (abs(mat_points(:,2) - min(mat_points(:,2))) < tolerance_y);
+end
+if any(y_fixed)
+    h1 = scatter(mat_points(y_fixed,1), mat_points(y_fixed,2), 60, 'b', 'filled', 'MarkerEdgeColor', 'k');
+    legend_handles(end+1) = h1; legend_entries{end+1} = 'Y-Fixed';
 end
 
+% X-fixed particles  
+x_fixed = false(NP,1);
 if BOUNDARY.fix_bottom_x
-    % Fix bottom boundary in x-direction (y = GRID.min_y)  
-    bottom_nodes = (Yg(:) == GRID.min_y);
-    bc_x(bottom_nodes) = int32(1);
-    fprintf('Fixed %d nodes in x-direction (bottom boundary)\n', sum(bottom_nodes));
+    x_fixed = x_fixed | (abs(mat_points(:,2) - min(mat_points(:,2))) < tolerance_y);
+end
+if any(x_fixed)
+    h2 = scatter(mat_points(x_fixed,1), mat_points(x_fixed,2), 80, 'r', 'o', 'LineWidth', 2, 'MarkerFaceColor', 'none');
+    legend_handles(end+1) = h2; legend_entries{end+1} = 'X-Fixed';
 end
 
-%% ========================================================================
-%%                        DATA STRUCTURE ASSEMBLY  
-%% ========================================================================
+% Traction forces
+traction_particles = (tp_x ~= 0) | (tp_y ~= 0);
+if any(traction_particles)
+    h3 = scatter(mat_points(traction_particles,1), mat_points(traction_particles,2), 60, 'g', 'filled', 'MarkerEdgeColor', 'k');
+    legend_handles(end+1) = h3; legend_entries{end+1} = 'Traction Forces';
+end
 
-fprintf('Assembling data structure...\n');
+axis equal; grid on;
+title('Boundary Conditions');
+xlabel('x [m]'); ylabel('y [m]');
+if ~isempty(legend_handles)
+    legend(legend_handles, legend_entries, 'Location', 'best');
+end
 
-% Phase field parameters
-PHASE_FIELD = struct();
-PHASE_FIELD.length_scale = 1e-3;  
-PHASE_FIELD.degradation = 0;      
-PHASE_FIELD.energy_release = 1;   
+%% =============================================================================
+%%                            DATA EXPORT
+%% =============================================================================
 
+% Assemble data structure for export
 DATA = struct(...
     "num_particles", NP, ...
     "x", mat_points(:,1), ...
@@ -340,12 +329,12 @@ DATA = struct(...
         "phi_p", zeros(NP,1), ...
         "ux_p", zeros(NP,1), ...
         "uy_p", zeros(NP,1), ...
-        "eps_xx_p", zeros(NP,1), ...
-        "eps_yy_p", zeros(NP,1), ...
-        "gamma_xy_p", zeros(NP,1), ...
-        "sigma_xx_p", zeros(NP,1), ...
-        "sigma_yy_p", zeros(NP,1), ...
-        "sigma_xy_p", zeros(NP,1) ...
+        "eps_xx_p", eps_xx_p, ...
+        "eps_yy_p", eps_yy_p, ...
+        "gamma_xy_p", gamma_xy_p, ...
+        "sigma_xx_p", sigma_xx_p, ...
+        "sigma_yy_p", sigma_yy_p, ...
+        "sigma_xy_p", sigma_xy_p ...
     ), ...
     "iprops", struct(...
         "labels", int64(0:NP-1)' ...
@@ -367,93 +356,54 @@ DATA = struct(...
         "uy", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
         "f_ext_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
         "f_ext_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
         "f_ph_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
-        "phi_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1) ...
+        "ph_field_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1) ...
     ));
 
-%% Export to JSON
-fprintf('Exporting to DATA.json...\n');
+% Export to JSON
 json = jsonencode(DATA);
-FID = fopen("DATA.json", "w");
-fprintf(FID, json);
-fclose(FID);
+fid = fopen("DATA.json", "w");
+fprintf(fid, json);
+fclose(fid);
 
-%% Summary
-fprintf('\n');
-fprintf('=== SIMULATION SETUP SUMMARY ===\n');
-fprintf('Material domain: [%.3f, %.3f] x [%.3f, %.3f] m\n', ...
-        DOMAIN.min_x, DOMAIN.max_x, DOMAIN.min_y, DOMAIN.max_y);
-fprintf('Computational grid: %dx%d cells\n', GRID.Nx, GRID.Ny);
-fprintf('Grid spacing: %.3f x %.3f m\n', GRID.hx, GRID.hy);
-fprintf('Material points: %d total (%d rigid, %d soft)\n', ...
-        NP, sum(is_rigid), sum(is_soft));
-fprintf('Discretization: %dx%d cells with %d Gauss points each\n', ...
-        DISCRETIZATION.material_cells_x, DISCRETIZATION.material_cells_y, ...
-        DISCRETIZATION.gauss_points^2);
-fprintf('Applied forces: gravity=%.1f m/s², traction=%.1f N\n', ...
-        LOADING.gravity, LOADING.traction_force);
-fprintf('Boundary conditions: bottom_x=%s, bottom_y=%s\n', ...
-        logical2str(BOUNDARY.fix_bottom_x), logical2str(BOUNDARY.fix_bottom_y));
-fprintf('Data exported successfully to DATA.json\n');
-fprintf('==============================\n');
-
-%% ========================================================================
+%% =============================================================================
 %%                           HELPER FUNCTIONS
-%% ========================================================================
+%% =============================================================================
 
-%% Function to get Gauss quadrature points and weights
-function [points, weights] = get_gauss_quadrature(ngauss)
-    % Returns Gauss-Legendre quadrature points and weights for interval [-1,1]
-    % 
-    % Input:  ngauss - number of quadrature points (1-5 supported)
-    % Output: points - quadrature points in [-1,1]
-    %         weights - corresponding quadrature weights
-    
-    switch ngauss
+function [points, weights] = get_gauss_quadrature(n)
+    % Returns Gauss-Legendre quadrature points and weights for [-1, 1] interval
+    switch n
         case 1
-            % 1-point Gauss quadrature (midpoint rule)
-            points = [0];
-            weights = [2];
-            
+            points = 0;
+            weights = 2;
         case 2
-            % 2-point Gauss quadrature
-            points = [-1/sqrt(3), 1/sqrt(3)];
-            weights = [1, 1];
-            
+            points = [-1/sqrt(3); 1/sqrt(3)];
+            weights = [1; 1];
         case 3
-            % 3-point Gauss quadrature
-            points = [-sqrt(3/5), 0, sqrt(3/5)];
-            weights = [5/9, 8/9, 5/9];
-            
+            points = [-sqrt(3/5); 0; sqrt(3/5)];
+            weights = [5/9; 8/9; 5/9];
         case 4
-            % 4-point Gauss quadrature
-            a = sqrt(3/7 - 2/7*sqrt(6/5));
-            b = sqrt(3/7 + 2/7*sqrt(6/5));
+            p1 = sqrt((3 - 2*sqrt(6/5))/7);
+            p2 = sqrt((3 + 2*sqrt(6/5))/7);
             w1 = (18 + sqrt(30))/36;
             w2 = (18 - sqrt(30))/36;
-            points = [-b, -a, a, b];
-            weights = [w2, w1, w1, w2];
-            
+            points = [-p2; -p1; p1; p2];
+            weights = [w2; w1; w1; w2];
         case 5
-            % 5-point Gauss quadrature
-            a = 1/3 * sqrt(5 - 2*sqrt(10/7));
-            b = 1/3 * sqrt(5 + 2*sqrt(10/7));
+            p1 = sqrt(5 - 2*sqrt(10/7))/3;
+            p2 = sqrt(5 + 2*sqrt(10/7))/3;
             w1 = (322 + 13*sqrt(70))/900;
             w2 = (322 - 13*sqrt(70))/900;
-            points = [-b, -a, 0, a, b];
-            weights = [w2, w1, 128/225, w1, w2];
-            
+            points = [-p2; -p1; 0; p1; p2];
+            weights = [w2; w1; 128/225; w1; w2];
         otherwise
-            error('ngauss = %d not implemented. Supported values: 1, 2, 3, 4, 5', ngauss);
+            error('Gauss quadrature only supports 1-5 points');
     end
 end
 
-%% Helper function for logical to string conversion
-function str = logical2str(val)
-    if val
-        str = 'true';
-    else
-        str = 'false';
-    end
+function str = bool2str(val)
+    if val, str = 'true'; else str = 'false'; end
 end
                     
