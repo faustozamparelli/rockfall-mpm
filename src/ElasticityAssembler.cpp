@@ -209,14 +209,21 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
             N2_M3 = (0.5*N2(0,1)+0.5*N2(1,0)); 
 
             double alpha = 2*(macaulay(lambda1)+macaulay(lambda2))/(lambda1-lambda2);
-        
-            // first column of Pplus accounts for projection of first Voigt basis matrix M1=[1 0; 0 0]
-            Pplus.col(0)=(macaulay(lambda1)*N1_M1)*N1+(macaulay(lambda2)*N2_M1)*N2+alpha*S_M1*S;
-            // second column of Pplus accounts for projection of second Voigt basis matrix M2=[0 0; 0 1]
-            Pplus.col(1)=(macaulay(lambda1)*N1_M2)*N1+(macaulay(lambda2)*N2_M2)*N2+alpha*S_M2*S;
-            // third column of Pplus accounts for projection of third Voigt basis matrix M3=[0 0.5; 0.5 0]
-            Pplus.col(2)=(macaulay(lambda1)*N1_M3)*N1+(macaulay(lambda2)*N2_M3)*N2+alpha*S_M3*S;
-    
+
+            Eigen::Matrix2d Y1, Y2, Y3;
+            // projection of first Voigt basis matrix M1=[1 0; 0 0]
+            Y1=(macaulay(lambda1)*N1_M1)*N1 + (macaulay(lambda2)*N2_M1)*N2+alpha*S_M1*S;
+            // projection of second Voigt basis matrix M2=[0 0; 0 1]
+            Y2=(macaulay(lambda1)*N1_M2)*N1 + (macaulay(lambda2)*N2_M2)*N2+alpha*S_M2*S;
+            // projection of third Voigt basis matrix M3=[0 0.5; 0.5 0]
+            Y3=(macaulay(lambda1)*N1_M3)*N1 + (macaulay(lambda2)*N2_M3)*N2+alpha*S_M3*S;
+
+
+            //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
+            Eigen::Matrix3d Pplus;
+            Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= 2*Y1(0,1);
+            Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= 2*Y2(0,1);
+            Pplus(2,0)= Y3(0,0); Pplus(2,1)= Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
         }
 
         //Define constitutive matrix
