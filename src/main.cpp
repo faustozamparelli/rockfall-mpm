@@ -22,7 +22,7 @@ int main() {
     /*==================================
                 USER SETTINGS
     ====================================*/
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
