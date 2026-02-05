@@ -137,112 +137,114 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         
         lambda = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
         mu = E / (2.0 * (1.0 + nu));
-
-        //compute degradation form phase field
-        auto c=p.dprops["ph_field_p"][ip];
-        auto g=(1-k)*c*c+k;
-
-        //get strain from particle properties
-        double exx = p.dprops["eps_xx_p"][ip];
-        double eyy = p.dprops["eps_yy_p"][ip];
-        double gxy = p.dprops["gamma_xy_p"][ip]; // engineering shear strain
-
-        // eigenvalues of strain tensor
-        double trace = exx + eyy;
-        double det = exx * eyy - (gxy * gxy) / 4.0;
-        double discrim = trace * trace - 4.0 * det;
-        double lambda1 = 0.5 * (trace + std::sqrt(discrim));
-        double lambda2 = 0.5 * (trace - std::sqrt(discrim));
-
-        //eigenvectors of strain tensor
-        Eigen::Vector2d v1, v2;
-        if (std::abs(gxy) > 1e-12) {
-            v1 << lambda1 - eyy, gxy / 2.0;
-            v2 << lambda2 - eyy, gxy / 2.0;
-        } else {
-            v1 << 1.0, 0.0;
-            v2 << 0.0, 1.0;
-        }
-        v1.normalize();
-        v2.normalize();
-
-        //define Macaulay brackets
-        auto macaulay = [](double x) { return std::max(0.0, x); };
-
-        // compute N1=v1*v1^T and N2=v2*v2^T
-        Eigen::Matrix2d N1 = v1 * v1.transpose();
-        Eigen::Matrix2d N2 = v2 * v2.transpose();
-        // compute S=0.5*(v1*v2^T+v2*v1^T)
-        Eigen::Matrix2d S = 0.5 * (v1 * v2.transpose() + v2 * v1.transpose());
-
-        // define Voigt basis matrices
-        Eigen::Matrix3d M1, M2, M3;
-        M1.setZero(); M1(0,0) = 1.0;
-        M2.setZero(); M2(1,1) = 1.0;
-        M3.setZero(); M3(0,1) = M3(1,0) = 0.5;
-
-
-        // Handle the case of repeated eigenvalues to avoid division by zero
-        Eigen::Matrix3d Pplus;
-        Pplus.setZero();
-        if (std::abs(lambda1 - lambda2) < 1e-12) {
-            
-            // if the eigenvalues are positive, we can set Pplus to the identity matrix, otherwise we leave it to zero
-            if (lambda1>0){
-                Pplus(0,0) = 1.0;
-                Pplus(1,1) = 1.0;
-                Pplus(2,2) = 1.0;
-            }
-        } 
-        else {
-
-            // compute the double contractions of N1, N2 and S with the Voigt basis matrices 
-            //M1=[1 0; 0 0], M2=[0 0; 0 1], M3=[0 0.5; 0.5 0]
-            double S_M1, S_M2, S_M3;
-            double N1_M1, N1_M2, N1_M3;
-            double N2_M1, N2_M2, N2_M3;
-
-            S_M1 = S(0,0); N1_M1 = N1(0,0); N2_M1 = N2(0,0); 
-            S_M2 = S(1,1); N1_M2 = N1(1,1); N2_M2 = N2(1,1);
-            S_M3 = (0.5*S(0,1)+0.5*S(1,0)); 
-            N1_M3 = (0.5*N1(0,1)+0.5*N1(1,0));
-            N2_M3 = (0.5*N2(0,1)+0.5*N2(1,0)); 
-
-            double alpha = 2*(macaulay(lambda1)+macaulay(lambda2))/(lambda1-lambda2);
-
-            Eigen::Matrix2d Y1, Y2, Y3;
-            // projection of first Voigt basis matrix M1=[1 0; 0 0]
-            Y1=(macaulay(lambda1)*N1_M1)*N1 + (macaulay(lambda2)*N2_M1)*N2+alpha*S_M1*S;
-            // projection of second Voigt basis matrix M2=[0 0; 0 1]
-            Y2=(macaulay(lambda1)*N1_M2)*N1 + (macaulay(lambda2)*N2_M2)*N2+alpha*S_M2*S;
-            // projection of third Voigt basis matrix M3=[0 0.5; 0.5 0]
-            Y3=(macaulay(lambda1)*N1_M3)*N1 + (macaulay(lambda2)*N2_M3)*N2+alpha*S_M3*S;
-
-
-            //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
-            Eigen::Matrix3d Pplus;
-            Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= 2*Y1(0,1);
-            Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= 2*Y2(0,1);
-            Pplus(2,0)= Y3(0,0); Pplus(2,1)= Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
-        }
-
-        //Define constitutive matrix
-        Eigen::Matrix3d K;
-        K.setZero();
-        K(0,0)=1.0; K(0,1)=1.0; K(1,0)=1.0; K(1,1)=1.0;
-
-        Eigen::Matrix3d I;
-        I.setZero(); I(0,0)=1.0; I(1,1)=1.0; I(2,2)=1.0;   
-        
         if (is_plane_stress) {
             // modify lambda for plane stress condition
             lambda = 2.0 * lambda * mu / (lambda + 2.0 * mu);  
         }
-        Eigen::Matrix3d Dpos, Dneg;
-        Dpos = lambda * macaulay(trace) * K + 2.0 * mu * Pplus;
-        Dneg = lambda * (1-macaulay(trace)) * K + 2.0 * mu * (I - Pplus);
 
-        Eigen::Matrix3d D = g*Dpos + Dneg; // Degraded constitutive matrix
+        //compute degradation form phase field
+        auto c=p.dprops["ph_field_p"][ip];
+        auto g=(1-k)*c*c+k;
+        Eigen::Matrix3d D;
+        D.setZero();
+        if (std::abs(g-1.0) < 1e-12){
+            D(0,0) = lambda + 2.0 * mu;
+            D(0,1) = lambda;
+            D(1,0) = lambda;
+            D(1,1) = lambda + 2.0 * mu;
+            D(2,2) = mu;
+        }
+        else
+        {
+            //get strain from particle properties
+            double exx = p.dprops["eps_xx_p"][ip];
+            double eyy = p.dprops["eps_yy_p"][ip];
+            double gxy = p.dprops["gamma_xy_p"][ip]; // engineering shear strain
+
+            // eigenvalues of strain tensor
+            double trace = exx + eyy;
+            double det = exx * eyy - (gxy * gxy) / 4.0;
+            double discrim = trace * trace - 4.0 * det;
+            double lambda1 = 0.5 * (trace + std::sqrt(discrim));
+            double lambda2 = 0.5 * (trace - std::sqrt(discrim));
+
+            //eigenvectors of strain tensor
+            Eigen::Vector2d v1, v2;
+            if (std::abs(gxy) > 1e-12) {
+                v1 << lambda1 - eyy, gxy / 2.0;
+                v2 << lambda2 - eyy, gxy / 2.0;
+            } else {
+                v1 << 1.0, 0.0;
+                v2 << 0.0, 1.0;
+            }
+            v1.normalize();
+            v2.normalize();
+
+            //define Macaulay brackets
+            auto macaulay = [](double x) { return std::max(0.0, x); };
+
+            // compute N1=v1*v1^T and N2=v2*v2^T
+            Eigen::Matrix2d N1 = v1 * v1.transpose();
+            Eigen::Matrix2d N2 = v2 * v2.transpose();
+            // compute S=0.5*(v1*v2^T+v2*v1^T)
+            Eigen::Matrix2d S = 0.5 * (v1 * v2.transpose() + v2 * v1.transpose());
+
+            // Handle the case of repeated eigenvalues to avoid division by zero
+            Eigen::Matrix3d Pplus;
+            if (std::abs(lambda1 - lambda2) < 1e-12) {
+            
+                // if the eigenvalues are positive, we can set Pplus to the identity matrix, otherwise we leave it to zero
+                if (lambda1>0){
+                    Pplus(0,0) = 1.0;
+                    Pplus(1,1) = 1.0;
+                    Pplus(2,2) = 1.0;
+                }
+            } 
+            else {
+
+                 // compute the double contractions of N1, N2 and S with the Voigt basis matrices 
+                //M1=[1 0; 0 0], M2=[0 0; 0 1], M3=[0 0.5; 0.5 0]
+                double S_M1, S_M2, S_M3;
+                double N1_M1, N1_M2, N1_M3;
+                double N2_M1, N2_M2, N2_M3;
+
+                S_M1 = S(0,0); N1_M1 = N1(0,0); N2_M1 = N2(0,0); 
+                S_M2 = S(1,1); N1_M2 = N1(1,1); N2_M2 = N2(1,1);
+                S_M3 = (0.5*S(0,1)+0.5*S(1,0)); 
+                N1_M3 = (0.5*N1(0,1)+0.5*N1(1,0));
+                N2_M3 = (0.5*N2(0,1)+0.5*N2(1,0)); 
+
+                double alpha = 2*(macaulay(lambda1)+macaulay(lambda2))/(lambda1-lambda2);
+
+                Eigen::Matrix2d Y1, Y2, Y3;
+                // projection of first Voigt basis matrix M1=[1 0; 0 0]
+                Y1=(macaulay(lambda1)*N1_M1)*N1 + (macaulay(lambda2)*N2_M1)*N2+alpha*S_M1*S;
+                // projection of second Voigt basis matrix M2=[0 0; 0 1]
+                Y2=(macaulay(lambda1)*N1_M2)*N1 + (macaulay(lambda2)*N2_M2)*N2+alpha*S_M2*S;
+                // projection of third Voigt basis matrix M3=[0 0.5; 0.5 0]
+                Y3=(macaulay(lambda1)*N1_M3)*N1 + (macaulay(lambda2)*N2_M3)*N2+alpha*S_M3*S;
+
+
+                //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
+                Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= 2*Y1(0,1);
+                Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= 2*Y2(0,1);
+                Pplus(2,0)= Y3(0,0); Pplus(2,1)= Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
+            }
+
+            //Define constitutive matrix
+            Eigen::Matrix3d K;
+            K.setZero();
+            K(0,0)=1.0; K(0,1)=1.0; K(1,0)=1.0; K(1,1)=1.0;
+
+            Eigen::Matrix3d I;
+            I.setZero(); I(0,0)=1.0; I(1,1)=1.0; I(2,2)=1.0;   
+        
+            Eigen::Matrix3d Dpos, Dneg;
+            Dpos = lambda * macaulay(trace) * K + 2.0 * mu * Pplus;
+            Dneg = lambda * (1-macaulay(trace)) * K + 2.0 * mu * (I - Pplus);
+
+            D = g*Dpos + Dneg; // Degraded constitutive matrix
+        }
         // Store constitutive matrix for this particle
         D_matrices[ip] = D;
     }

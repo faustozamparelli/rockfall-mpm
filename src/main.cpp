@@ -184,6 +184,7 @@ int main() {
                     // Set Dirichlet nodes residual to zero
                     res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
+                    f_int_0 = f_int;
                     // 4j) Check convergence
                     double res_norm = res_u.norm();  // L2 norm
                     std::cout << "  Residual norm: " << res_norm << std::endl;
@@ -195,6 +196,9 @@ int main() {
 
                 } 
             } 
+
+            // TODO: compute elastic energy density due to tension (write new method in elasticity assembler)
+            // TODO: compute history field (probabbly they could both be returned by the same function computing D matrices)
             
             // TODO: phase field update             
         }
