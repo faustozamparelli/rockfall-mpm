@@ -140,7 +140,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
 
         //compute degradation form phase field
         auto c=p.dprops["ph_field_p"][ip];
-        auto g=(1-k)*c+k;
+        auto g=(1-k)*c*c+k;
 
         //get strain from particle properties
         double exx = p.dprops["eps_xx_p"][ip];

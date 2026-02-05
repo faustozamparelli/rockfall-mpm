@@ -33,7 +33,7 @@ int main() {
     // Set number of iterations
     int N_time_it{100};     // Number of time steps to simulate
     int N_ext_it{1};       // Number of outer iterations for phase field solver
-    int N_int_it{1};      // Number of inner iterations for displacement solver
+    int N_int_it{10};      // Number of inner iterations for displacement solver
     
     /*=================================================
             STEP 1: DATA LOADING and INITIALIZATION
@@ -139,11 +139,8 @@ int main() {
                 STEP 4: INTERNAL LOOP: fixed point for elasticity
               ==========================================================*/
             if (is_elasticity) {
-                 
-                // 4a) compute constitutive matrices for all particles
-                auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                 
-                // 4b) Initialize displacement vector
+                // 4a) Initialize displacement vector
                 Eigen::VectorXd  u(EL_matrix_size);
                 u.setZero();
 
@@ -152,6 +149,9 @@ int main() {
                 
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
+
+                     // 4b) compute constitutive matrices for all particles
+                    auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                     
                     // 4c) Assemble stiffness matrix
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, dof_map);
