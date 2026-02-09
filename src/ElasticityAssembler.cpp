@@ -252,6 +252,82 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     return D_matrices;
 }
 
+// Function to compute history field H
+void ElasticityAssembler::compute_History_Field(
+    particles_t& p, 
+    bool is_plane_stress) {
+    
+    std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
+    
+    // Compute constitutive matrix for each particle
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        double E = p.dprops["Young_p"][ip];   // Young's modulus
+        double nu = p.dprops["Poisson_p"][ip]; // Poisson's ratio
+        double k=p.dprops["k_p"][ip];
+        double H=p.dprops["H_p"][ip];
+
+         // Compute Lamé parameters
+        double lambda, mu;
+        
+        lambda = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        mu = E / (2.0 * (1.0 + nu));
+        if (is_plane_stress) {
+            // modify lambda for plane stress condition
+            lambda = 2.0 * lambda * mu / (lambda + 2.0 * mu);  
+        }
+
+        //define Macaulay brackets
+        auto macaulay = [](double x) { return std::max(0.0, x); };
+
+        //get strain from particle properties
+        double exx = p.dprops["eps_xx_p"][ip];
+        double eyy = p.dprops["eps_yy_p"][ip];
+        double gxy = p.dprops["gamma_xy_p"][ip]; // engineering shear strain
+
+        // eigenvalues of strain tensor
+        double trace = exx + eyy;
+        double trace2 = exx * exx + eyy * eyy + 0.5 * gxy * gxy;
+        double det = exx * eyy - (gxy * gxy) / 4.0;
+        double discrim = trace * trace - 4.0 * det;
+        double lambda1 = 0.5 * (trace + std::sqrt(discrim));
+        double lambda2 = 0.5 * (trace - std::sqrt(discrim));
+
+        //eigenvectors of strain tensor
+        Eigen::Vector2d v1, v2;
+        if (std::abs(gxy) > 1e-12) {
+            v1 << lambda1 - eyy, gxy / 2.0;
+            v2 << lambda2 - eyy, gxy / 2.0;
+        } else {
+            v1 << 1.0, 0.0;
+            v2 << 0.0, 1.0;
+        }
+        v1.normalize();
+        v2.normalize();
+        Eigen::Matrix2d P, L;
+        P.col(0) = v1;
+        P.col(1) = v2;
+
+        L.setZero();
+        L(0,0) = macaulay(lambda1) ;   
+        L(1,1) = macaulay(lambda2);
+
+
+        // positive part of strain tensor
+        Eigen::Matrix2d eps_plus = P * L * P.transpose();
+        double trace2_plus = eps_plus(0,0)*eps_plus(0,0) + eps_plus(1,1)*eps_plus(1,1) + 2*eps_plus(0,1)*eps_plus(0,1);
+        // assemble tensile elastic energy density
+        double psi_el_plus=0.5*lambda*trace*trace + mu*trace2_plus;
+        
+        if (psi_el_plus > H){
+            H=psi_el_plus;
+        }
+        // otherwise H remains unchanged
+        p.dprops["H_p"][ip]=H;           
+
+    }
+}
+
+
 DOFMapping ElasticityAssembler::compute_dof_mapping(
     particles_t& p, 
     const std::map<std::string, std::vector<int>>& node_info)
@@ -666,3 +742,4 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     
     return f_int;
 }
+

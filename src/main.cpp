@@ -22,7 +22,7 @@ int main() {
     /*==================================
                 USER SETTINGS
     ====================================*/
-    bool is_phase_field = true;
+    bool is_phase_field = false;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
@@ -32,8 +32,12 @@ int main() {
 
     // Set number of iterations
     int N_time_it{100};     // Number of time steps to simulate
-    int N_ext_it{1};       // Number of outer iterations for phase field solver
-    int N_int_it{10};      // Number of inner iterations for displacement solver
+    int N_ext_it{100};       // Number of outer iterations for phase field solver
+    int N_int_it{1};      // Number of inner iterations for displacement solver
+
+    double tol_ph = 1e-8;  // Convergence tolerance for phase field solver
+    double tol_el = 1e-4;  // Convergence tolerance for elasticity solver
+
     
     /*=================================================
             STEP 1: DATA LOADING and INITIALIZATION
@@ -111,19 +115,27 @@ int main() {
           ==========================================================*/
 
         int max_ext_it = is_phase_field ? N_ext_it : 1;
+        Eigen::SparseMatrix<double> K_ph;
+        Eigen::VectorXd c;
+        Eigen::VectorXd f_ph;
+
+        if (is_phase_field) {
+            // 3a) Assemble phase field right-hand side vector and map to Eigen vector
+            ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
+            auto& f_ph_vec = grid_vars["f_ph_g"];  // std::vector<double>
+            f_ph = Eigen::Map<Eigen::VectorXd>(f_ph_vec.data(), f_ph_vec.size());
+
+            // 3b) Assemble phase field stiffness matrix
+            K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+        }
+
+    
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             
             if (is_phase_field) {
-                // 3a) Assemble phase field right-hand side vector and map to Eigen vector
-                ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
-                auto& f_ph_vec = grid_vars["f_ph_g"];  // std::vector<double>
-                Eigen::Map<Eigen::VectorXd> f_ph(f_ph_vec.data(), f_ph_vec.size());
-
-                // 3b) Assemble phase field stiffness matrix
-                auto K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
-
+                
                 // 3c) Solve linear system K_ph * c = f_ph
-                Eigen::VectorXd c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+                c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
                 grid_vars["ph_field_g"] = std::vector<double>(c.data(), c.data() + c.size());
                 
                 // 3d) Map phase field from grid to particles
@@ -144,9 +156,6 @@ int main() {
                 Eigen::VectorXd  u(EL_matrix_size);
                 u.setZero();
 
-                // Convergence tolerance
-                double tol = 1e-8;
-                
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
 
@@ -186,21 +195,33 @@ int main() {
 
                     f_int_0 = f_int;
                     // 4j) Check convergence
-                    double res_norm = res_u.norm();  // L2 norm
-                    std::cout << "  Residual norm: " << res_norm << std::endl;
+                    double res_el_norm = res_u.norm();  // L2 norm
+                    std::cout << "  Residual norm: " << res_el_norm << std::endl;
 
-                    if (res_norm < tol) {
-                        std::cout << " Inner solver converged after " << int_it + 1 << " iterations!" << std::endl;
+                    if (res_el_norm < tol_el) {
+                        std::cout << " Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
                         break;
                     }
 
                 } 
             } 
+            EL_assembler.compute_History_Field(ptcls, is_plane_stress);
 
-            // TODO: compute elastic energy density due to tension (write new method in elasticity assembler)
-            // TODO: compute history field (probabbly they could both be returned by the same function computing D matrices)
-            
-            // TODO: phase field update             
+            Eigen::VectorXd res_ph;
+            if (is_phase_field) {
+                // compute the phase-field residual
+                 K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+                 res_ph = K_ph * c - f_ph;
+            } else { 
+                res_ph=Eigen::VectorXd::Zero(PF_matrix_size);
+            }
+
+            double res_ph_norm = res_ph.norm();
+            std::cout << " Phase field residual norm: " << res_ph_norm << std::endl;
+            if (res_ph_norm < tol_ph) {
+                std::cout << " Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
+                break;
+            }            
         }
         
         // Grid to particles: displacement at particles

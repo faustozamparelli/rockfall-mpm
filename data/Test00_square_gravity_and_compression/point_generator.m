@@ -25,7 +25,7 @@ INTERFACE = struct(...
 
 % Discretization parameters
 target_cell_size = 10;  % Target square cell size [m]
-gauss_points = 2;          % Gauss points per cell (1, 2, 3, 4, or 5)
+gauss_points = 3;          % Gauss points per cell (1, 2, 3, 4, or 5)
 
 % Loading conditions
 LOADING = struct('gravity', -9.81, 'traction_force',0);
@@ -45,7 +45,7 @@ TOWER_SEPARATION = struct(...
     'x_front', 280);                         % X-position of front face of gap [m]
 
 % Phase field parameters (for fracture mechanics)
-PHASE_FIELD = struct('length_scale', 1e-3, 'degradation', 0, 'energy_release', 1);
+PHASE_FIELD = struct('length_scale', 30, 'degradation', 0, 'energy_release', 70);
 
 %% =============================================================================
 %%                           COMPUTATION

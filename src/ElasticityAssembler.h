@@ -117,4 +117,10 @@ public:
         const std::vector<std::vector<BMatrix>>& B_matrices,
         std::map<std::string, std::vector<double>>& grid_vars,
         const DOFMapping& dof_map);
+        
+    // Computes history field H for all particles
+    void compute_History_Field(
+        particles_t& p,
+        bool is_plane_stress);
+
 };
