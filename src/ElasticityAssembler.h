@@ -56,6 +56,19 @@ public:
     
     // Destructor
     ~ElasticityAssembler() = default;
+
+    // Function to map a grid variable to a dof-ordered Eigen vector
+    Eigen::VectorXd map_gridvar_to_dof_vec(const std::map<std::string, 
+                                            std::vector<double>>& grid_vars,
+                                            std::string var_name,
+                                            idx_t component,
+                                            const DOFMapping& dof_map);
+
+    void map_dof_vec_to_gridvar(const Eigen::VectorXd& var_dof,
+                                std::map<std::string, std::vector<double>>& grid_vars,
+                                std::string var_name,
+                                idx_t component,
+                                const DOFMapping& dof_map);
     
     // Precomputes strain-displacement B-matrices for all particles
     std::vector<std::vector<BMatrix>> compute_B_matrices(particles_t& p, 

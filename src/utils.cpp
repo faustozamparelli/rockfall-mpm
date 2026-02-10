@@ -31,4 +31,5 @@ void stepper::operator()(int n) {
     // Update particle positions
     x[n] += ux[n];
     y[n] += uy[n];
+    
 }

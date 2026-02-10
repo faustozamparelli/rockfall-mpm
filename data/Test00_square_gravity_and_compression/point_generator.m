@@ -31,7 +31,7 @@ gauss_points = 3;          % Gauss points per cell (1, 2, 3, 4, or 5)
 LOADING = struct('gravity', -9.81, 'traction_force',0);
 
 % Boundary conditions
-BOUNDARY = struct('fix_bottom_x', true, 'fix_bottom_y', true);
+BOUNDARY = struct('fix_bottom_x', true, 'fix_bottom_y', true,'fix_left_x',true,'fix_left_y',true);
 
 % Cave/hole configuration (optional material removal)
 CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15);
@@ -39,7 +39,7 @@ CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15
 % Tower separation configuration (optional rigid part separation)
 % The gap always starts from the top of the domain and extends downwards
 TOWER_SEPARATION = struct(...
-    'enabled', false, ...                     % Enable/disable tower separation
+    'enabled', true, ...                     % Enable/disable tower separation
     'aperture_height', 180, ...               % How far down from top the gap extends [m]
     'aperture_width', 10, ...                % How deep the gap penetrates into tower [m]
     'x_front', 280);                         % X-position of front face of gap [m]
@@ -200,6 +200,8 @@ bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 % Apply boundary conditions
 if BOUNDARY.fix_bottom_x, bc_x(Yg(:) == GRID.min_y) = int32(1); end
 if BOUNDARY.fix_bottom_y, bc_y(Yg(:) == GRID.min_y) = int32(1); end
+if BOUNDARY.fix_left_x, bc_x(Xg(:) == 100) = int32(1); end
+if BOUNDARY.fix_left_y, bc_y(Xg(:) == 100) = int32(1); end
 
 
 %% =============================================================================

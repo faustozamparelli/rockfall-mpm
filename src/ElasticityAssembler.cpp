@@ -11,6 +11,71 @@
 ElasticityAssembler::ElasticityAssembler(){
 }
 
+// Function to map a grid variable to a dof-ordered Eigen vector
+Eigen::VectorXd ElasticityAssembler::map_gridvar_to_dof_vec(
+    const std::map<std::string, std::vector<double>>& grid_vars,
+    std::string var_name,
+    idx_t component,
+    const DOFMapping& dof_map) {
+
+    const auto& var_grid = grid_vars.at(var_name);
+    idx_t num_nodes = var_grid.size();
+    Eigen::VectorXd var_dof(dof_map.total_size);
+    var_dof.setZero();
+    idx_t start_dof, start_dir, pivot_val;
+    for (idx_t inode = 0; inode < num_nodes; ++inode) {
+        if (component == 0){
+            start_dof=0;
+            start_dir=dof_map.ndofs.x + dof_map.ndofs.y;
+            pivot_val=dof_map.pivot.x[inode];
+        } else if (component == 1){
+            start_dof=dof_map.ndofs.x;
+            start_dir=dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x;
+            pivot_val=dof_map.pivot.y[inode];
+        }
+
+        if (pivot_val == 0) {
+            continue; // Inactive node, skip
+        } else if (pivot_val > 0) {
+            var_dof[start_dof + pivot_val - 1] = var_grid[inode]; 
+        } else {
+            var_dof[start_dir - pivot_val - 1] = 0.0; // Dirichlet node, set to zero
+        }
+    }
+    return var_dof;
+}
+
+void ElasticityAssembler::map_dof_vec_to_gridvar(
+    const Eigen::VectorXd& var_dof,
+    std::map<std::string, std::vector<double>>& grid_vars,
+    std::string var_name,
+    idx_t component,
+    const DOFMapping& dof_map) {
+
+    auto& var_grid = grid_vars[var_name];
+    idx_t num_nodes = var_grid.size();
+    idx_t start_dof, start_dir, pivot_val;
+    for (idx_t inode = 0; inode < num_nodes; ++inode) {
+        if (component == 0){
+            start_dof=0;
+            start_dir=dof_map.ndofs.x + dof_map.ndofs.y;
+            pivot_val=dof_map.pivot.x[inode];
+        } else if (component == 1){
+            start_dof=dof_map.ndofs.x;
+            start_dir=dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x;
+            pivot_val=dof_map.pivot.y[inode];
+        }
+
+        if (pivot_val == 0) {
+            continue; // Inactive node, skip
+        } else if (pivot_val > 0) {
+            var_grid[inode] = var_dof[start_dof + pivot_val - 1]; 
+        } else {
+            var_grid[inode] = var_dof[start_dir - pivot_val - 1];
+        }
+    }
+}
+
 // Function to precompute B-matrices for all particles
 std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
     particles_t& p, 
@@ -80,41 +145,10 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     
    
     idx_t num_nodes = p.grid.num_global_nodes();
-    
-    // Step 3: Map grid forces to global DOF ordering
-    const auto& f_ext_x_g = grid_vars["f_ext_x_g"];
-    const auto& f_ext_y_g = grid_vars["f_ext_y_g"];
-
     Eigen::VectorXd f_ext(dof_map.total_size);
     f_ext.setZero();
-
-    for (idx_t inode = 0; inode < num_nodes; ++inode) {
-        idx_t dof_x = dof_map.pivot.x[inode];
-        idx_t dof_y = dof_map.pivot.y[inode];
-
-        if (dof_x == 0 && dof_y == 0) {
-            continue; // Inactive node, skip
-        } 
-        
-        // Use mapping functions instead of manual calculations
-        if (dof_x != 0) {
-            idx_t dof_x_idx = grid_to_dof_mapping(inode, 0, dof_map);
-            if (dof_x > 0) {
-                f_ext[dof_x_idx] = f_ext_x_g[inode];  // Active DOF
-            } else {
-                f_ext[dof_x_idx] = 0.0;  // Dirichlet node
-            }
-        }
-
-        if (dof_y != 0) {
-            idx_t dof_y_idx = grid_to_dof_mapping(inode, 1, dof_map);
-            if (dof_y > 0) {
-                f_ext[dof_y_idx] = f_ext_y_g[inode];  // Active DOF
-            } else {
-                f_ext[dof_y_idx] = 0.0;  // Dirichlet node
-            }
-        }
-    }
+    f_ext=map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, dof_map) + 
+          map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, dof_map);
 
     return f_ext;
 }
@@ -620,25 +654,9 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
     size_t num_nodes = grid_vars["ux"].size();
     
     // Store grid displacements in grid_vars
-    for (size_t i = 0; i < num_nodes; ++i) {
-        // Skip inactive nodes
-        if (dof_map.pivot.x[i] == 0 && dof_map.pivot.y[i] == 0) {
-            continue;
-        }
-        
-        // Map x-displacement
-        if (dof_map.pivot.x[i] != 0) {
-            idx_t dof_x_idx = grid_to_dof_mapping(i, 0, dof_map);
-            grid_vars["ux"][i] = u(dof_x_idx);
-        }
-        
-        // Map y-displacement
-        if (dof_map.pivot.y[i] != 0) {
-            idx_t dof_y_idx = grid_to_dof_mapping(i, 1, dof_map);
-            grid_vars["uy"][i] = u(dof_y_idx);
-        }
-    }
-    
+    map_dof_vec_to_gridvar(u, grid_vars, "ux", 0, dof_map);
+    map_dof_vec_to_gridvar(u, grid_vars, "uy", 1, dof_map);
+   
     return u;
 }
 
@@ -721,24 +739,10 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
             // Update grid internal forces
             f_int_x_g[global_node] += f_node(0);
             f_int_y_g[global_node] += f_node(1);
-            
-            // Skip inactive nodes for DOF vector
-            if (dof_map.pivot.x[global_node] == 0 && dof_map.pivot.y[global_node] == 0) {
-                continue;
-            }
-            
-            // Add contributions to global internal force vector using mapping functions
-            if (dof_map.pivot.x[global_node] != 0) {
-                idx_t dof_x_idx = grid_to_dof_mapping(global_node, 0, dof_map);
-                f_int(dof_x_idx) += f_node(0);  // x-component
-            }
-            
-            if (dof_map.pivot.y[global_node] != 0) {
-                idx_t dof_y_idx = grid_to_dof_mapping(global_node, 1, dof_map);
-                f_int(dof_y_idx) += f_node(1);  // y-component
-            }
         }
     }
+    f_int = map_gridvar_to_dof_vec(grid_vars, "f_int_x_g", 0, dof_map) + 
+            map_gridvar_to_dof_vec(grid_vars, "f_int_y_g", 1, dof_map);
     
     return f_int;
 }

@@ -22,7 +22,7 @@ int main() {
     /*==================================
                 USER SETTINGS
     ====================================*/
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
@@ -33,10 +33,10 @@ int main() {
     // Set number of iterations
     int N_time_it{100};     // Number of time steps to simulate
     int N_ext_it{100};       // Number of outer iterations for phase field solver
-    int N_int_it{1};      // Number of inner iterations for displacement solver
+    int N_int_it{100};      // Number of inner iterations for displacement solver
 
     double tol_ph = 1e-8;  // Convergence tolerance for phase field solver
-    double tol_el = 1e-4;  // Convergence tolerance for elasticity solver
+    double tol_el = 1e-5;  // Convergence tolerance for elasticity solver
 
     
     /*=================================================
@@ -78,6 +78,7 @@ int main() {
                 STEP 2: TIME LOOP
     ========================================*/
     for (int time_it = 0; time_it < N_time_it; ++time_it) {
+        std::cout << std::endl;
         std::cout << "Time step " << time_it + 1 << "/" << N_time_it << std::endl;
         
         // 2a) clean grid variables
@@ -102,12 +103,15 @@ int main() {
         if (time_it==0) {
             f_ext_0=Eigen::VectorXd::Zero(EL_matrix_size);
          } else {
-            f_ext_0=f_ext;
+            f_ext_0=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, dof_map) + 
+                    EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, dof_map);
          }
-         f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
+        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
         auto f_int_0 = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
         Eigen::VectorXd res_u = f_ext-f_ext_0;
         res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
+        std::cout << "ndofs:" << dof_map.ndofs.x << " " << dof_map.ndofs.y << std::endl;
+        std::cout << "ndir:" << dof_map.ndir.x << " " << dof_map.ndir.y << std::endl;
 
 
          /*=========================================================
@@ -181,19 +185,19 @@ int main() {
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
 
                     // Debug output: write forces to file
-                    std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
+                    /*std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
                     force_file << std::setw(15) << "f_ext" << std::setw(15) << "f_int" << std::setw(15) << "f_int_0" << std::endl;
                     for (idx_t i = 0; i < f_ext.size(); ++i) {
                         force_file << std::setw(15) << f_ext(i) << std::setw(15) << f_int(i) << std::setw(15) << f_int_0(i) << std::endl;
                     }
-                    force_file.close();
+                    force_file.close();*/
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                    res_u = f_ext - f_ext_0 - (f_int - f_int_0);
+                    res_u = f_ext - (f_int - f_int_0);
                     // Set Dirichlet nodes residual to zero
                     res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
-                    f_int_0 = f_int;
+                    //f_int_0 = f_int;
                     // 4j) Check convergence
                     double res_el_norm = res_u.norm();  // L2 norm
                     std::cout << "  Residual norm: " << res_el_norm << std::endl;
