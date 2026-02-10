@@ -79,7 +79,7 @@ void ElasticityAssembler::map_dof_vec_to_gridvar(
 // Function to precompute B-matrices for all particles
 std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
     particles_t& p, 
-    const std::map<std::string, std::vector<double>>& grid_vars, const double Nnodes) {
+   const double Nnodes) {
 
     // initialize B-matrices
     std::vector<std::vector<BMatrix>> B_matrices(p.num_particles, std::vector<BMatrix>(Nnodes));
@@ -661,7 +661,7 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
 }
 
 // Function to compute strains from displacement and update particle properties
-void ElasticityAssembler::increment_strain(
+void ElasticityAssembler::compute_strain(
     const std::map<std::string, std::vector<double>>& grid_vars,
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices) {
@@ -689,9 +689,9 @@ void ElasticityAssembler::increment_strain(
         }
         
         // Increment particle strain properties (accumulate)
-        p.dprops["eps_xx_p"][ip] += strain(0);
-        p.dprops["eps_yy_p"][ip] += strain(1);
-        p.dprops["gamma_xy_p"][ip] += strain(2);
+        p.dprops["eps_xx_p"][ip] = strain(0);
+        p.dprops["eps_yy_p"][ip] = strain(1);
+        p.dprops["gamma_xy_p"][ip] = strain(2);
     }
 }
 

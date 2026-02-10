@@ -72,7 +72,6 @@ public:
     
     // Precomputes strain-displacement B-matrices for all particles
     std::vector<std::vector<BMatrix>> compute_B_matrices(particles_t& p, 
-                                             const std::map<std::string, std::vector<double>>& grid_vars,
                                             const double Nnodes);
     
     // Computes the DOF mapping
@@ -114,7 +113,7 @@ public:
         const DOFMapping& dof_map);
 
     // Computes strains from displacement and updates particle properties
-    void increment_strain(
+    void compute_strain(
         const std::map<std::string, std::vector<double>>& grid_vars,
         particles_t& p,
         const std::vector<std::vector<BMatrix>>& B_matrices);
