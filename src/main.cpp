@@ -22,7 +22,7 @@ int main() {
     /*==================================
                 USER SETTINGS
     ====================================*/
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
@@ -32,8 +32,8 @@ int main() {
 
     // Set number of iterations
     int N_time_it{100};     // Number of time steps to simulate
-    int N_ext_it{100};       // Number of outer iterations for phase field solver
-    int N_int_it{10};      // Number of inner iterations for displacement solver
+    int N_ext_it{10};       // Number of outer iterations for phase field solver
+    int N_int_it{100};      // Number of inner iterations for displacement solver
 
     double tol_ph = 1e-8;  // Convergence tolerance for phase field solver
     double tol_el = 1e-5;  // Convergence tolerance for elasticity solver
@@ -94,8 +94,7 @@ int main() {
         idx_t EL_matrix_size = dof_map.total_size;
         idx_t PF_matrix_size= num_nodes;
 
-        // 2d) Compute increment of external forces for elasticity problem
-        // external forces at beginning of time step
+        // 2d) Before cleaning the grid vars, compute internal and external forces at beginning of time step
         Eigen::VectorXd f_ext_ref(EL_matrix_size); 
         if (time_it==0) {
             f_ext_ref=Eigen::VectorXd::Zero(EL_matrix_size);
@@ -103,20 +102,18 @@ int main() {
             f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, dof_map) + 
                     EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, dof_map);
          }
-         //external forces for current time step
-        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
-        // increment of external forces (residual) -  in the degrees of freedom
-        Eigen::VectorXd res_u = f_ext-f_ext_ref;
-        res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
-
-
-        //2e) compute internal forces at the beginning of the time_step
         auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
 
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
             std::fill(values.begin(), values.end(), 0.0);
         }
+
+         //external forces for current time step
+        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
+        // increment of external forces (residual) -  non zero only in the degrees of freedom
+        Eigen::VectorXd res_u = f_ext-f_ext_ref;
+        res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
          /*=========================================================
                 STEP 3: EXTERNAL LOOP: fixed point for phase field
           ==========================================================*/
@@ -193,7 +190,7 @@ int main() {
                     res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
 
                     // Debug output: write forces to file
-                    std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
+                    /*std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
                     force_file << std::setw(20) << "f_ext" 
                                << std::setw(20) << "f_ext_ref" 
                                << std::setw(20) << "f_int" 
@@ -204,7 +201,7 @@ int main() {
                                    << std::setw(20) << f_int(i) 
                                    << std::setw(20) << f_int_ref(i) << std::endl;
                     }
-                    force_file.close();
+                    force_file.close();*/
 
                 
                     // 4j) Check convergence
