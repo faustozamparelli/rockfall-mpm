@@ -7,6 +7,8 @@
 #include <string>
 #include <map>
 #include <particles.h>
+#include <Eigen/Dense>
+#include <Eigen/Sparse>
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
@@ -32,5 +34,15 @@ public:
     /// Allow the class to be used as a function object
     void operator()(int n);
 };
+
+// Functions to export Eigen matrices and vectors to CSV format
+template<typename Derived>
+void exportEigenToCSV(const Eigen::MatrixBase<Derived>& matrix, 
+                      const std::string& filename);
+
+// Overload for sparse matrices (exports in COO format: row, col, value)
+template<typename Scalar>
+void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix, 
+                      const std::string& filename);
 
 #endif // UTILS_H

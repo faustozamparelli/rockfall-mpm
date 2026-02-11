@@ -1,28 +1,20 @@
-% Set the data directory
-dataDir = '../data/Test0_square/';
+% Script to load Eigen matrices exported to CSV format
 
-% Choose the time and inner iteration to read
-time_it = 14; % change as needed
-int_it = 0;  % change as needed
+dataDir = '../data/Test00_square_gravity_and_compression/';
+time_step = 0;
+ext_it = 0;
+int_it=1;
 
-% Read res_u
-res_u = load([dataDir 'res_u_time' num2str(time_it) '_int' num2str(int_it) '.txt']);
+% Construct file prefix
+prefix = [dataDir 'elasticity_time' num2str(time_step) '_ext' num2str(ext_it) '_int' num2str(int_it)];
 
-% Read K_global (triplet format)
-K_triplets = load([dataDir 'K_global_time' num2str(time_it) '_int' num2str(int_it) '.txt']);
-rows = K_triplets(:,1);
-cols = K_triplets(:,2);
-vals = K_triplets(:,3);
+% Load dense matrix or vector
+f = csvread([prefix '_f.csv']);
+u = csvread([prefix '_u.csv']);
 
-% Determine matrix size (assume max index)
-nrows = max(rows);
-ncols = max(cols);
-
-% Construct sparse matrix
-K_global = sparse(rows, cols, vals, nrows, ncols);
-
-% Now you can use K_global and res_u in MATLAB
-disp('K_global size:');
-disp(size(K_global));
-disp('res_u size:');
-disp(size(res_u));
+% Load sparse matrix (first line has: rows, cols, nnz)
+data = csvread([prefix '_K.csv']);
+meta = data(1,:);
+rows = meta(1); cols = meta(2); nnz = meta(3);
+entries = data(2:end,:);
+K = sparse(entries(:,1), entries(:,2), entries(:,3), rows, cols);

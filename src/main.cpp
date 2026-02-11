@@ -131,15 +131,21 @@ int main() {
 
             // 3b) Assemble phase field stiffness matrix
             K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+
         }
 
     
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             
-            if (is_phase_field) {
-                
+            if (is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
                 c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+
+                /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
+                exportEigenToCSV(K_ph, prefix + "_K.csv");
+                exportEigenToCSV(f_ph, prefix + "_f.csv");
+                exportEigenToCSV(c, prefix + "_c.csv");*/
+
                 grid_vars["ph_field_g"] = std::vector<double>(c.data(), c.data() + c.size());
                 
                 // 3d) Map phase field from grid to particles
@@ -171,9 +177,18 @@ int main() {
                     
                     // 4d) Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
+
+                    std::string prefix = dataDir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
+                    exportEigenToCSV(K_global, prefix + "_K.csv");
+                    exportEigenToCSV(res_u, prefix + "_f.csv");
+                    
+
                 
                     // 4e) Update displacements and store in grid_vars
                     u = EL_assembler.increment_displacement(du, u, grid_vars, dof_map);
+                    exportEigenToCSV(u, prefix + "_u.csv");
+                       
+
 
                     // 4f) Compute strains from displacement and update particle properties
                     EL_assembler.compute_strain(grid_vars, ptcls, B_matrices);

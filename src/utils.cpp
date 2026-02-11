@@ -1,4 +1,5 @@
 #include "utils.h"
+#include <iomanip>
 
 // Function to export simulation results for visualization
 void export_data(const particles_t& ptcls, 
@@ -33,3 +34,64 @@ void stepper::operator()(int n) {
     y[n] += uy[n];
     
 }
+
+// Template implementation for exporting Eigen dense matrices/vectors to CSV format
+template<typename Derived>
+void exportEigenToCSV(const Eigen::MatrixBase<Derived>& matrix, 
+                      const std::string& filename) {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+        std::cerr << "Error: Could not open file " << filename << " for writing." << std::endl;
+        return;
+    }
+    
+    file << std::setprecision(16);
+    
+    // Export as CSV: each row on a line, values separated by commas
+    for (int i = 0; i < matrix.rows(); ++i) {
+        for (int j = 0; j < matrix.cols(); ++j) {
+            file << matrix(i, j);
+            if (j < matrix.cols() - 1) file << ",";
+        }
+        file << "\n";
+    }
+    
+    file.close();
+    std::cout << "Exported matrix (" << matrix.rows() << "x" << matrix.cols() 
+              << ") to " << filename << std::endl;
+}
+
+// Explicit template instantiations for common types
+template void exportEigenToCSV(const Eigen::MatrixBase<Eigen::MatrixXd>&, const std::string&);
+template void exportEigenToCSV(const Eigen::MatrixBase<Eigen::VectorXd>&, const std::string&);
+
+// Template implementation for exporting Eigen sparse matrices to CSV format (COO format)
+template<typename Scalar>
+void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix, 
+                      const std::string& filename) {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+        std::cerr << "Error: Could not open file " << filename << " for writing." << std::endl;
+        return;
+    }
+    
+    file << std::setprecision(16);
+    
+    // Export sparse matrix in COO (coordinate) format: row, col, value
+    // First line: rows, cols, nnz
+    file << matrix.rows() << "," << matrix.cols() << "," << matrix.nonZeros() << "\n";
+    
+    // Subsequent lines: row (1-based), col (1-based), value
+    for (int k = 0; k < matrix.outerSize(); ++k) {
+        for (typename Eigen::SparseMatrix<Scalar>::InnerIterator it(matrix, k); it; ++it) {
+            file << (it.row() + 1) << "," << (it.col() + 1) << "," << it.value() << "\n";
+        }
+    }
+    
+    file.close();
+    std::cout << "Exported sparse matrix (" << matrix.rows() << "x" << matrix.cols() 
+              << ", " << matrix.nonZeros() << " nnz) to " << filename << std::endl;
+}
+
+// Explicit instantiations for sparse matrices
+template void exportEigenToCSV(const Eigen::SparseMatrix<double>&, const std::string&);

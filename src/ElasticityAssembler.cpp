@@ -225,6 +225,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
 
             // Handle the case of repeated eigenvalues to avoid division by zero
             Eigen::Matrix3d Pplus;
+            Pplus.setZero();
             if (std::abs(lambda1 - lambda2) < 1e-12) {
             
                 // if the eigenvalues are positive, we can set Pplus to the identity matrix, otherwise we leave it to zero
@@ -275,7 +276,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         
             Eigen::Matrix3d Dpos, Dneg;
             Dpos = lambda * macaulay(trace) * K + 2.0 * mu * Pplus;
-            Dneg = lambda * (1-macaulay(trace)) * K + 2.0 * mu * (I - Pplus);
+            Dneg = lambda * (trace-macaulay(trace)) * K + 2.0 * mu * (I - Pplus);
 
             D = g*Dpos + Dneg; // Degraded constitutive matrix
         }
@@ -349,8 +350,9 @@ void ElasticityAssembler::compute_History_Field(
         // positive part of strain tensor
         Eigen::Matrix2d eps_plus = P * L * P.transpose();
         double trace2_plus = eps_plus(0,0)*eps_plus(0,0) + eps_plus(1,1)*eps_plus(1,1) + 2*eps_plus(0,1)*eps_plus(0,1);
+        double trace_plus = eps_plus(0,0) + eps_plus(1,1);
         // assemble tensile elastic energy density
-        double psi_el_plus=0.5*lambda*trace*trace + mu*trace2_plus;
+        double psi_el_plus=0.5*lambda*trace_plus*trace_plus + mu*trace2_plus;
         
         if (psi_el_plus > H){
             H=psi_el_plus;
