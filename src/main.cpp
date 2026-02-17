@@ -27,12 +27,12 @@ int main() {
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
 
     // Set the directory path where the simulation data is stored
-    std::string dataDir = "../data/Test00_square_gravity_and_compression/";
+    std::string dataDir = "../data/kakouris_1/";
     std::string dataFile = dataDir + "DATA.json";
 
     // Set number of iterations
     int N_time_it{100};     // Number of time steps to simulate
-    int N_ext_it{10};       // Number of outer iterations for phase field solver
+    int N_ext_it{1};       // Number of outer iterations for phase field solver
     int N_int_it{100};      // Number of inner iterations for displacement solver
 
     double tol_ph = 1e-8;  // Convergence tolerance for phase field solver
@@ -66,11 +66,11 @@ int main() {
     export_data(ptcls, grid_vars, dataDir, 0, "time");
 
     //  1f) create instance of assemblers and linear solver
-        ElasticityAssembler EL_assembler;
-        PhaseFieldAssembler PF_assembler;
-        LinearSolver linear_solver;
-        Eigen::VectorXd f_ext_0;
-        Eigen::VectorXd f_ext;
+    ElasticityAssembler EL_assembler;
+    PhaseFieldAssembler PF_assembler;
+    LinearSolver linear_solver;
+
+    Eigen::VectorXd f_ext;
 
 
 
@@ -88,21 +88,22 @@ int main() {
         // 2b) compute B-matrices for all particles
         auto B_matrices = EL_assembler.compute_B_matrices(ptcls, Ngrid_nodes);
         
-        // 2c) Compute DOF mapping [active_x, active_y, dirichlet_x, dirichlet_y, inactive_x, inactive_y]
-        auto dof_map = EL_assembler.compute_dof_mapping(ptcls, bc_info);
+        // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
+        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
+        idx_t EL_system_size = EL_dof_map.total_size;
 
-        idx_t EL_matrix_size = dof_map.total_size;
-        idx_t PF_matrix_size= num_nodes;
+        // 2d) Compute DOF mapping for phase field [active]
+        auto PF_dof_map = PF_assembler.compute_phasefield_dof_mapping(ptcls);
 
-        // 2d) Before cleaning the grid vars, compute internal and external forces at beginning of time step
-        Eigen::VectorXd f_ext_ref(EL_matrix_size); 
+        // 2e) Before cleaning the grid vars, compute internal and external forces at beginning of time step
+        Eigen::VectorXd f_ext_ref(EL_system_size); 
         if (time_it==0) {
-            f_ext_ref=Eigen::VectorXd::Zero(EL_matrix_size);
+            f_ext_ref=Eigen::VectorXd::Zero(EL_system_size);
          } else {
-            f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, dof_map) + 
-                    EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, dof_map);
+            f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
+                    EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, EL_dof_map);
          }
-        auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
+        auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, EL_dof_map);
 
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
@@ -110,10 +111,10 @@ int main() {
         }
 
          //external forces for current time step
-        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, dof_map);
+        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map);
         // increment of external forces (residual) -  non zero only in the degrees of freedom
         Eigen::VectorXd res_u = f_ext-f_ext_ref;
-        res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
+        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
          /*=========================================================
                 STEP 3: EXTERNAL LOOP: fixed point for phase field
           ==========================================================*/
@@ -126,11 +127,10 @@ int main() {
         if (is_phase_field) {
             // 3a) Assemble phase field right-hand side vector and map to Eigen vector
             ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
-            auto& f_ph_vec = grid_vars["f_ph_g"];  // std::vector<double>
-            f_ph = Eigen::Map<Eigen::VectorXd>(f_ph_vec.data(), f_ph_vec.size());
+            f_ph = PF_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ph_g", PF_dof_map);
 
             // 3b) Assemble phase field stiffness matrix
-            K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+            K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
 
         }
 
@@ -146,7 +146,7 @@ int main() {
                 exportEigenToCSV(f_ph, prefix + "_f.csv");
                 exportEigenToCSV(c, prefix + "_c.csv");*/
 
-                grid_vars["ph_field_g"] = std::vector<double>(c.data(), c.data() + c.size());
+                PF_assembler.map_dof_vec_to_gridvar(c, grid_vars, "ph_field_g", PF_dof_map);
                 
                 // 3d) Map phase field from grid to particles
                 ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
@@ -163,17 +163,22 @@ int main() {
             if (is_elasticity) {
                 
                 // 4a) Initialize displacement vector
-                Eigen::VectorXd  u(EL_matrix_size);
+                Eigen::VectorXd  u(EL_system_size);
                 u.setZero();
 
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
                     std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
 
+                    // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
+                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
+                    res_u += (f_ext_penalty - f_int_penalty);
+
                      // 4b) compute constitutive matrices for all particles
                     auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                     
                     // 4c) Assemble stiffness matrix
-                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, dof_map);
+                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, EL_dof_map);
+                    K_global += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
@@ -185,7 +190,7 @@ int main() {
 
                 
                     // 4e) Update displacements and store in grid_vars
-                    u = EL_assembler.increment_displacement(du, u, grid_vars, dof_map);
+                    u = EL_assembler.increment_displacement(du, u, grid_vars, EL_dof_map);
                     exportEigenToCSV(u, prefix + "_u.csv");
                        
 
@@ -197,12 +202,12 @@ int main() {
                     EL_assembler.compute_stress(ptcls, D_matrices);
                     
                     // 4h) Compute internal force increment from particle stresses
-                    auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, dof_map);
+                    auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, EL_dof_map);
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
                     res_u = (f_ext - f_ext_ref) - (f_int - f_int_ref);
                     // Set Dirichlet nodes residual to zero
-                    res_u.segment(dof_map.ndofs.x + dof_map.ndofs.y, dof_map.ndir.x + dof_map.ndir.y).setZero();
+                    res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                     // Debug output: write forces to file
                     /*std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
@@ -235,10 +240,10 @@ int main() {
             Eigen::VectorXd res_ph;
             if (is_phase_field) {
                 // compute the phase-field residual
-                 K_ph=PF_assembler.assemble_matrix(ptcls, grid_vars, PF_matrix_size);
+                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
                  res_ph = K_ph * c - f_ph;
             } else { 
-                res_ph=Eigen::VectorXd::Zero(PF_matrix_size);
+                res_ph = Eigen::VectorXd::Zero(PF_dof_map.total_size);
             }
 
             double res_ph_norm = res_ph.norm();

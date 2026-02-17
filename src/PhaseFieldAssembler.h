@@ -6,8 +6,10 @@
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 #include "particles.h"
+#include "DofMapping.h"
 
-using idx_t = quadgrid_t<std::vector<double>>::idx_t;
+using idx_t = dof::idx_t;
+using PhaseFieldDOFMapping = dof::ScalarDOFMapping;
 
 class PhaseFieldAssembler {
 public:
@@ -16,12 +18,26 @@ public:
     
     //destructor
     ~PhaseFieldAssembler() = default;
+
+    PhaseFieldDOFMapping compute_phasefield_dof_mapping(const particles_t& p) const;
+
+    Eigen::VectorXd map_gridvar_to_dof_vec(
+        const std::map<std::string, std::vector<double>>& grid_vars,
+        std::string var_name,
+        const PhaseFieldDOFMapping& dof_map) const;
+
+    void map_dof_vec_to_gridvar(
+        const Eigen::VectorXd& var_dof,
+        std::map<std::string, std::vector<double>>& grid_vars,
+        std::string var_name,
+        const PhaseFieldDOFMapping& dof_map) const;
     
     Eigen::SparseMatrix<double> assemble_matrix(
         const particles_t& p,
         const std::map<std::string, std::vector<double>>& grid_vars,
-        const double matrix_size
+        const PhaseFieldDOFMapping& dof_map
     );
+
 
 };
 

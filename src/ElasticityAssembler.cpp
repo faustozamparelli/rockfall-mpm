@@ -16,7 +16,7 @@ Eigen::VectorXd ElasticityAssembler::map_gridvar_to_dof_vec(
     const std::map<std::string, std::vector<double>>& grid_vars,
     std::string var_name,
     idx_t component,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
 
     const auto& var_grid = grid_vars.at(var_name);
     idx_t num_nodes = var_grid.size();
@@ -50,7 +50,7 @@ void ElasticityAssembler::map_dof_vec_to_gridvar(
     std::map<std::string, std::vector<double>>& grid_vars,
     std::string var_name,
     idx_t component,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
 
     auto& var_grid = grid_vars[var_name];
     idx_t num_nodes = var_grid.size();
@@ -115,7 +115,7 @@ std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
 Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     particles_t& p,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
     
         idx_t num_active=0;
     // Step 1: Compute external forces at particle level
@@ -364,14 +364,14 @@ void ElasticityAssembler::compute_History_Field(
 }
 
 
-DOFMapping ElasticityAssembler::compute_dof_mapping(
+ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     particles_t& p, 
     const std::map<std::string, std::vector<int>>& node_info)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
     
-    DOFMapping dof_map;
-    dof_map.pivot = PivotArrays(num_nodes);
+    ElasticityDOFMapping dof_map;
+    dof_map.pivot = ElasticityPivotArrays(num_nodes);
 
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
@@ -404,8 +404,8 @@ DOFMapping ElasticityAssembler::compute_dof_mapping(
     }
 
     // Set DOF counts
-    dof_map.ndofs = DOFCounts(ndof_x, ndof_y);
-    dof_map.ndir = DOFCounts(ndir_x, ndir_y);
+    dof_map.ndofs = ElasticityDOFCounts(ndof_x, ndof_y);
+    dof_map.ndir = ElasticityDOFCounts(ndir_x, ndir_y);
     dof_map.total_size = ndof_x + ndof_y + ndir_x + ndir_y;
 
     return dof_map;
@@ -415,7 +415,7 @@ DOFMapping ElasticityAssembler::compute_dof_mapping(
 idx_t ElasticityAssembler::grid_to_dof_mapping(
     idx_t node_id, 
     int component, 
-    const DOFMapping& dof_map) const {
+    const ElasticityDOFMapping& dof_map) const {
 
     // Validate inputs
     if (node_id >= dof_map.pivot.x.size() || node_id >= dof_map.pivot.y.size()) {
@@ -454,7 +454,7 @@ idx_t ElasticityAssembler::grid_to_dof_mapping(
 // Function to map from global DOF index to grid node and component
 std::pair<idx_t, int> ElasticityAssembler::dof_to_grid_mapping(
     idx_t dof_index,
-    const DOFMapping& dof_map) const {
+    const ElasticityDOFMapping& dof_map) const {
 
     // Validate input
     if (dof_index >= dof_map.total_size) {
@@ -525,7 +525,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
     
     idx_t num_nodes = p.grid.num_global_nodes();
     
@@ -647,7 +647,7 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
     const Eigen::VectorXd& du,
     Eigen::VectorXd& u,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
     
     // Update displacement
     u += du;
@@ -702,7 +702,7 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     particles_t& p,
     const std::vector<std::vector<BMatrix>>& B_matrices,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const DOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map) {
 
     // Initialize internal force vector
     Eigen::VectorXd f_int = Eigen::VectorXd::Zero(dof_map.total_size);
@@ -749,3 +749,120 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     return f_int;
 }
 
+//Assemble penalty terms for Dirichlet conditions
+std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
+    particles_t& p,
+    Eigen::VectorXd& displacement,
+    const ElasticityDOFMapping& dof_map) {
+
+    // Global penalty contributions in DOF ordering:
+    // - f_ext_penalty = Bp^T * bc
+    // - f_int_penalty = Bp^T * Bp * u
+    // - K_penalty     = Bp^T * Bp
+    Eigen::VectorXd f_ext_penalty = Eigen::VectorXd::Zero(dof_map.total_size);
+    Eigen::VectorXd f_int_penalty = Eigen::VectorXd::Zero(dof_map.total_size);
+    std::vector<Eigen::Triplet<double>> penalty_triplets;
+    penalty_triplets.reserve(p.num_particles * 32);
+    
+
+    // Get weak BC information from particle properties
+    auto isweak_bc_x = p.iprops["weak_bc_x"];
+    auto isweak_bc_y = p.iprops["weak_bc_y"];
+
+    auto bc_x_val = p.dprops["weak_bc_x_val"];
+    auto bc_y_val = p.dprops["weak_bc_y_val"];
+
+    auto bc_x_pp = p.dprops["weak_bc_x_penalty_param"];
+    auto bc_y_pp = p.dprops["weak_bc_y_penalty_param"];
+
+
+    for (idx_t pid = 0; pid < p.num_particles; ++pid) {
+        if (isweak_bc_x[pid] == 0 && isweak_bc_y[pid] == 0) {
+            continue; // No weak BC for this particle
+        }
+
+        // Get the cell for this particle
+        auto icell = p.grid[p.ptcl_to_grd[pid]];
+
+        // Get particle coordinates
+        double x_p = p.x[pid];
+        double y_p = p.y[pid];
+
+        double penalty_x = bc_x_pp[pid];
+        double penalty_y = bc_y_pp[pid];
+
+        // Local non-zero entries of a row of sqrt(penalty)*N_i values.
+        // We keep only active DOFs touched by this particle (max 4 per direction),
+        // avoiding a dense (2 x total_size) temporary matrix.
+        std::vector<idx_t> dof_ids_x;
+        std::vector<double> vals_x;
+        std::vector<idx_t> dof_ids_y;
+        std::vector<double> vals_y;
+        dof_ids_x.reserve(4);
+        vals_x.reserve(4);
+        dof_ids_y.reserve(4);
+        vals_y.reserve(4);
+        
+        for (int inode = 0; inode < 4; ++inode) {
+            idx_t global_node = icell.gt(inode);   
+            double N_i = icell.shp(x_p, y_p, inode);
+
+            if (isweak_bc_x[pid] == 1) {
+                auto dof_id = grid_to_dof_mapping(global_node,0, dof_map);
+                dof_ids_x.push_back(dof_id);
+                vals_x.push_back(std::sqrt(penalty_x) * N_i);
+            }
+            if (isweak_bc_y[pid] == 1) {
+                auto dof_id = grid_to_dof_mapping(global_node,1, dof_map);
+                dof_ids_y.push_back(dof_id);
+                vals_y.push_back(std::sqrt(penalty_y) * N_i);
+
+            }       
+        }
+
+        if (isweak_bc_x[pid] == 1) {
+            // dot_u_x = (Bp_x * u), then:
+            // f_int_x += Bp_x^T * dot_u_x, f_ext_x += Bp_x^T * bc_x,
+            // K_x += Bp_x^T * Bp_x (outer product of local coefficients).
+            double dot_u_x = 0.0;
+            for (size_t j = 0; j < vals_x.size(); ++j) {
+                dot_u_x += vals_x[j] * displacement[dof_ids_x[j]];
+            }
+
+            for (size_t i = 0; i < vals_x.size(); ++i) {
+                f_ext_penalty[dof_ids_x[i]] += vals_x[i] * bc_x_val[pid];
+                f_int_penalty[dof_ids_x[i]] += vals_x[i] * dot_u_x;
+                for (size_t j = 0; j < vals_x.size(); ++j) {
+                    double val = vals_x[i] * vals_x[j];
+                    if (std::abs(val) > 1e-15) {
+                        penalty_triplets.emplace_back(dof_ids_x[i], dof_ids_x[j], val);
+                    }
+                }
+            }
+        }
+
+        if (isweak_bc_y[pid] == 1) {
+            // Same assembly for y-direction, independent from x block.
+            double dot_u_y = 0.0;
+            for (size_t j = 0; j < vals_y.size(); ++j) {
+                dot_u_y += vals_y[j] * displacement[dof_ids_y[j]];
+            }
+
+            for (size_t i = 0; i < vals_y.size(); ++i) {
+                f_ext_penalty[dof_ids_y[i]] += vals_y[i] * bc_y_val[pid];
+                f_int_penalty[dof_ids_y[i]] += vals_y[i] * dot_u_y;
+                for (size_t j = 0; j < vals_y.size(); ++j) {
+                    double val = vals_y[i] * vals_y[j];
+                    if (std::abs(val) > 1e-15) {
+                        penalty_triplets.emplace_back(dof_ids_y[i], dof_ids_y[j], val);
+                    }
+                }
+            }
+        }
+    }
+
+    Eigen::SparseMatrix<double> K_penalty(dof_map.total_size, dof_map.total_size);
+    K_penalty.setFromTriplets(penalty_triplets.begin(), penalty_triplets.end());
+
+    return std::make_tuple(f_ext_penalty, f_int_penalty, K_penalty);
+}

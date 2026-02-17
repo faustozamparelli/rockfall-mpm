@@ -1,0 +1,241 @@
+%% MPM Material Point Generator - Compact Version
+% Generates material points and boundary conditions for square domain simulation
+clear; clc;
+
+%% =============================================================================
+%%                              CONFIGURATION
+%% =============================================================================
+
+% Domain geometry [m]
+%DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2e-5, 'min_y', 2e-5);
+DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2.5e-4, 'min_y', 2.5e-4);
+DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
+DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
+
+% Material properties
+MATERIAL = struct(...
+    'test', struct('E', 210e9, 'nu', 0.30));
+
+% Discretization parameters
+target_cell_size = 2.56e-4;  % Target square cell size [m] %4e-6
+gauss_points = 2;          % Gauss points in 1D formula
+
+% Strongly imposed boundary conditions (on grid nodes)
+BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
+
+% Weakly imposed boundary conditions (displacement prescribed on particles)
+BOUNDARY_W = struct('set_top_y',true, 'value', 1e-6, 'penalty_parameter', 1e7);
+
+% Cave/hole configuration (optional material removal)
+CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15);
+
+% Tower separation configuration (optional rigid part separation)
+% The gap always starts from the top of the domain and extends downwards
+TOWER_SEPARATION = struct(...
+    'enabled', false, ...                     % Enable/disable tower separation
+    'aperture_height', 180, ...               % How far down from top the gap extends [m]
+    'aperture_width', 10, ...                % How deep the gap penetrates into tower [m]
+    'x_front', 280);                         % X-position of front face of gap [m]
+
+% Phase field parameters (for fracture mechanics)
+PHASE_FIELD = struct('length_scale', 7.5e-6, 'degradation', 0, 'energy_release', 2.7e3);
+
+%% =============================================================================
+%%                           COMPUTATION
+%% =============================================================================
+
+% Calculate discretization
+domain_width = DOMAIN.max_x - DOMAIN.min_x;
+domain_height = DOMAIN.max_y - DOMAIN.min_y;
+cells_x = round(domain_width / target_cell_size);
+cells_y = round(domain_height / target_cell_size);
+hx = domain_width / cells_x;
+hy = domain_height / cells_y;
+
+fprintf('Discretization: %dx%d cells, cell size: %.3fx%.3f m\n', cells_x, cells_y, hx, hy);
+
+% Setup computational grid (with buffer zones)
+buffer_cells = 1;% 5;
+GRID = struct(...
+    'min_x', 0, 'min_y', 0, ...
+    'max_x', DOMAIN.max_x + buffer_cells * hx, ...
+    'max_y', DOMAIN.max_y + buffer_cells * hy, ...
+    'hx', hx, 'hy', hy);
+GRID.Nx = round((GRID.max_x - GRID.min_x) / GRID.hx);
+GRID.Ny = round((GRID.max_y - GRID.min_y) / GRID.hy);
+
+% Generate material points using Gauss quadrature
+[gauss_1d, weights_1d] = get_gauss_quadrature(gauss_points);
+
+% 1) Reference tensor-product rule (defined once)
+[Xi, Eta] = ndgrid(gauss_1d(:), gauss_1d(:));          % ng-by-ng
+[Wx, Wy]  = ndgrid(weights_1d(:), weights_1d(:));      % ng-by-ng
+
+xi  = Xi(:).';                                          % 1-by-(ng^2)
+eta = Eta(:).';
+wref = (Wx .* Wy);                                      % ng-by-ng
+wref = wref(:);                                         % (ng^2)-by-1
+nq = gauss_points^2;
+
+% 2) All cell centers
+xc = DOMAIN.min_x + ((1:cells_x) - 0.5) * hx;
+yc = DOMAIN.min_y + ((1:cells_y) - 0.5) * hy;
+[Xc, Yc] = ndgrid(xc, yc);                              % cells_x-by-cells_y
+
+Xc = Xc(:); Yc = Yc(:);                                 % nCells-by-1
+nCells = numel(Xc);
+
+% 3) Map: x = xc + (hx/2)*xi, y = yc + (hy/2)*eta
+X = Xc + (hx/2) * xi;                                   % nCells-by-nq
+Y = Yc + (hy/2) * eta;
+
+mat_points = [X(:), Y(:)];
+
+% 4) Weights: |J| = hx*hy/4 (constant for rectangles)
+jacobian = hx * hy / 4;
+gauss_weights = repmat(jacobian * wref, nCells, 1);
+
+NP = size(mat_points, 1);
+fprintf('Generated %d material points\n', NP);
+
+% Setup grid nodes and boundary conditions
+x_g = GRID.min_x : GRID.hx : GRID.max_x;
+y_g = GRID.min_y : GRID.hy : GRID.max_y;
+[Xg, Yg] = meshgrid(x_g, y_g);
+
+strong_bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+
+weak_bc_x = int64(zeros(NP,1));
+weak_bc_y = int64(zeros(NP,1));
+
+weak_bc_y_val=zeros(NP,2);
+
+
+% Apply boundary conditions
+if BOUNDARY_S.fix_bottom_x
+    strong_bc_x(Yg(:) == GRID.min_y) = int32(1); 
+end
+if BOUNDARY_S.fix_bottom_y
+    strong_bc_y(Yg(:) == GRID.min_y) = int32(1); 
+end
+
+if BOUNDARY_W.set_top_y
+    weak_bc_y(mat_points(:,2)==max(mat_points(:,2)))=int64(1);
+    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),1)=BOUNDARY_W.value;
+    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+
+end
+
+
+%% =============================================================================
+%%                            DATA EXPORT
+%% =============================================================================
+
+% Assemble data structure for export
+DATA = struct(...
+    "num_particles", NP, ...
+    "x", mat_points(:,1), ...
+    "y", mat_points(:,2), ...
+    "dprops", struct(...
+        "V_p", gauss_weights, ...
+        "Young_p", MATERIAL.test.E*ones(NP,1), ...
+        "Poisson_p", MATERIAL.test.nu*ones(NP,1), ...
+        "b_x_p", zeros(NP,1), ...
+        "b_y_p", zeros(NP,1), ...
+        "t_x_p", zeros(NP,1), ...
+        "t_y_p", zeros(NP,1), ...
+        "f_ext_x_p", zeros(NP,1), ...
+        "f_ext_y_p", zeros(NP,1), ...
+        "ph_field_p", zeros(NP,1), ...
+        "ell0_p", PHASE_FIELD.length_scale * ones(NP,1), ...
+        "k_p", PHASE_FIELD.degradation * ones(NP,1), ...
+        "Gc_p", PHASE_FIELD.energy_release * ones(NP,1), ...
+        "H_p", zeros(NP,1), ...
+        "phi_p", zeros(NP,1), ...
+        "ux_p", zeros(NP,1), ...
+        "uy_p", zeros(NP,1), ...
+        "eps_xx_p", zeros(NP,1), ...
+        "eps_yy_p", zeros(NP,1), ...
+        "gamma_xy_p", zeros(NP,1), ...
+        "sigma_xx_p", zeros(NP,1), ...
+        "sigma_yy_p", zeros(NP,1), ...
+        "sigma_xy_p", zeros(NP,1), ...
+         "weak_bc_x_val", zeros(NP,1),...
+         "weak_bc_x_penalty_param",zeros(NP,1),...
+        "weak_bc_y_val", weak_bc_y_val(:,1),...
+        "weak_bc_y_penalty_param",weak_bc_y_val(:,2)...
+    ), ...
+    "iprops", struct(...
+        "labels", int64(0:NP-1)',...
+        "weak_bc_x", weak_bc_x,...
+        "weak_bc_y", weak_bc_y...        
+    ), ...
+    "grid_properties", struct(...
+        "nx", GRID.Nx, ...
+        "ny", GRID.Ny, ...
+        "hx", GRID.hx, ...
+        "hy", GRID.hy ...
+    ), ...
+    "node_info", struct(...
+        "bc_x", strong_bc_x, ...
+        "bc_y", strong_bc_y ...
+    ), ...
+    "grid_vars", struct(...
+        "x_g", Xg(:), ...
+        "y_g", Yg(:), ...
+        "ux", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "uy", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ph_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "ph_field_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1) ...
+    ));
+
+% Export to JSON
+json = jsonencode(DATA);
+fid = fopen("DATA.json", "w");
+fprintf(fid, json);
+fclose(fid);
+
+%% =============================================================================
+%%                           HELPER FUNCTIONS
+%% =============================================================================
+
+function [points, weights] = get_gauss_quadrature(n)
+    % Returns Gauss-Legendre quadrature points and weights for [-1, 1] interval
+    switch n
+        case 1
+            points = 0;
+            weights = 2;
+        case 2
+            points = [-1/sqrt(3); 1/sqrt(3)];
+            weights = [1; 1];
+        case 3
+            points = [-sqrt(3/5); 0; sqrt(3/5)];
+            weights = [5/9; 8/9; 5/9];
+        case 4
+            p1 = sqrt((3 - 2*sqrt(6/5))/7);
+            p2 = sqrt((3 + 2*sqrt(6/5))/7);
+            w1 = (18 + sqrt(30))/36;
+            w2 = (18 - sqrt(30))/36;
+            points = [-p2; -p1; p1; p2];
+            weights = [w2; w1; w1; w2];
+        case 5
+            p1 = sqrt(5 - 2*sqrt(10/7))/3;
+            p2 = sqrt(5 + 2*sqrt(10/7))/3;
+            w1 = (322 + 13*sqrt(70))/900;
+            w2 = (322 - 13*sqrt(70))/900;
+            points = [-p2; -p1; 0; p1; p2];
+            weights = [w2; w1; 128/225; w1; w2];
+        otherwise
+            error('Gauss quadrature only supports 1-5 points');
+    end
+end
+
+function str = bool2str(val)
+    if val, str = 'true'; else str = 'false'; end
+end
+                    
