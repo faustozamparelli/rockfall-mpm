@@ -183,15 +183,15 @@ int main() {
                     // 4d) Solve linear system K * du = res_u
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
 
-                    std::string prefix = dataDir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
-                    exportEigenToCSV(K_global, prefix + "_K.csv");
-                    exportEigenToCSV(res_u, prefix + "_f.csv");
+                    //std::string prefix = dataDir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
+                    //exportEigenToCSV(K_global, prefix + "_K.csv");
+                    //exportEigenToCSV(res_u, prefix + "_f.csv");
                     
 
                 
                     // 4e) Update displacements and store in grid_vars
                     u = EL_assembler.increment_displacement(du, u, grid_vars, EL_dof_map);
-                    exportEigenToCSV(u, prefix + "_u.csv");
+                    //exportEigenToCSV(u, prefix + "_u.csv");
                        
 
 

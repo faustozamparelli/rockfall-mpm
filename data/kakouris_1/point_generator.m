@@ -8,37 +8,29 @@ clear; clc;
 
 % Domain geometry [m]
 %DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2e-5, 'min_y', 2e-5);
-DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2.5e-4, 'min_y', 2.5e-4);
+DOMAIN = struct('sizex', 1, 'sizey', 1, 'min_x', 2.e-2, 'min_y', 2.e-2);
 DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
 DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
 
 % Material properties
 MATERIAL = struct(...
-    'test', struct('E', 210e9, 'nu', 0.30));
+    'test', struct('E', 210, 'nu', 0.30));
 
 % Discretization parameters
-target_cell_size = 2.56e-4;  % Target square cell size [m] %4e-6
+target_cell_size = 4e-3;  % Target square cell size [m] %4e-6
 gauss_points = 2;          % Gauss points in 1D formula
 
 % Strongly imposed boundary conditions (on grid nodes)
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
-BOUNDARY_W = struct('set_top_y',true, 'value', 1e-6, 'penalty_parameter', 1e7);
+BOUNDARY_W = struct('set_top_y',true, 'value_top_y', 1e-6,...
+   'fix_bottom_x',true, 'fix_bottom_y',true, 'penalty_parameter', 1e7);
 
-% Cave/hole configuration (optional material removal)
-CAVE = struct('enabled', false, 'center_x', 0.6, 'center_y', 0.5, 'radius', 0.15);
-
-% Tower separation configuration (optional rigid part separation)
-% The gap always starts from the top of the domain and extends downwards
-TOWER_SEPARATION = struct(...
-    'enabled', false, ...                     % Enable/disable tower separation
-    'aperture_height', 180, ...               % How far down from top the gap extends [m]
-    'aperture_width', 10, ...                % How deep the gap penetrates into tower [m]
-    'x_front', 280);                         % X-position of front face of gap [m]
+NOTCH = struct('enabled', true, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
 
 % Phase field parameters (for fracture mechanics)
-PHASE_FIELD = struct('length_scale', 7.5e-6, 'degradation', 0, 'energy_release', 2.7e3);
+PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 0, 'energy_release', 2.7e-3);
 
 %% =============================================================================
 %%                           COMPUTATION
@@ -55,7 +47,7 @@ hy = domain_height / cells_y;
 fprintf('Discretization: %dx%d cells, cell size: %.3fx%.3f m\n', cells_x, cells_y, hx, hy);
 
 % Setup computational grid (with buffer zones)
-buffer_cells = 1;% 5;
+buffer_cells = 5;% 5;
 GRID = struct(...
     'min_x', 0, 'min_y', 0, ...
     'max_x', DOMAIN.max_x + buffer_cells * hx, ...
@@ -95,6 +87,31 @@ mat_points = [X(:), Y(:)];
 jacobian = hx * hy / 4;
 gauss_weights = repmat(jacobian * wref, nCells, 1);
 
+% 5) Optional notch: remove particles in cells that have a vertex on
+% y = NOTCH.y_location, from the left boundary up to specimen center.
+if NOTCH.enabled
+    tol = 1e-12;
+    x_center = DOMAIN.min_x + 0.5 * DOMAIN.sizex;
+
+    x_left = Xc - 0.5 * hx;
+    x_right = Xc + 0.5 * hx;
+    y_bottom = Yc - 0.5 * hy;
+    y_top = Yc + 0.5 * hy;
+
+    has_vertex_on_notch_y = (abs(y_bottom - NOTCH.y_location) < tol) | ...
+                            (abs(y_top - NOTCH.y_location) < tol);
+    in_left_half = x_right <= (x_center + tol);
+    notch_cells = has_vertex_on_notch_y & in_left_half;
+
+    % Map each generated particle to its parent cell and remove particles
+    % that belong to notch cells.
+    cell_id = repmat((1:nCells)', 1, nq);
+    particle_keep = ~notch_cells(cell_id(:));
+
+    mat_points = mat_points(particle_keep, :);
+    gauss_weights = gauss_weights(particle_keep);
+end
+
 NP = size(mat_points, 1);
 fprintf('Generated %d material points\n', NP);
 
@@ -112,20 +129,24 @@ weak_bc_y = int64(zeros(NP,1));
 weak_bc_y_val=zeros(NP,2);
 
 
-% Apply boundary conditions
-if BOUNDARY_S.fix_bottom_x
-    strong_bc_x(Yg(:) == GRID.min_y) = int32(1); 
-end
-if BOUNDARY_S.fix_bottom_y
-    strong_bc_y(Yg(:) == GRID.min_y) = int32(1); 
-end
-
 if BOUNDARY_W.set_top_y
     weak_bc_y(mat_points(:,2)==max(mat_points(:,2)))=int64(1);
-    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),1)=BOUNDARY_W.value;
+    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),1)=BOUNDARY_W.value_top_y;
     weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
-
 end
+
+if BOUNDARY_W.fix_bottom_x
+    weak_bc_x(mat_points(:,2)==min(mat_points(:,2)))=int64(1);
+    weak_bc_x_val(mat_points(:,2)==min(mat_points(:,2)),1)=0;
+    weak_bc_x_val(mat_points(:,2)==min(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+end
+
+if BOUNDARY_W.fix_bottom_y
+    weak_bc_y(mat_points(:,2)==min(mat_points(:,2)))=int64(1);
+    weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),1)=0;
+    weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+end
+
 
 
 %% =============================================================================
