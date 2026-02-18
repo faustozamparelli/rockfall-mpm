@@ -77,12 +77,9 @@ void ElasticityAssembler::map_dof_vec_to_gridvar(
 }
 
 // Function to precompute B-matrices for all particles
-std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
-    particles_t& p, 
-   const double Nnodes) {
-
-    // initialize B-matrices
-    std::vector<std::vector<BMatrix>> B_matrices(p.num_particles, std::vector<BMatrix>(Nnodes));
+particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
+//for each particle we store 4 B-matrices corresponding to the 4 nodes of the cell it lies in
+    particle_Bmatrices particle_Bmatrices(p.num_particles); 
     for (idx_t ip=0; ip<p.num_particles;++ip){
 
         double x_p = p.x[ip];
@@ -93,22 +90,24 @@ std::vector<std::vector<BMatrix>> ElasticityAssembler::compute_B_matrices(
         
         // Compute B-matrix for this particle
         for (int inode = 0; inode < 4; ++inode) {
-             idx_t global_node = icell.gt(inode);
+            idx_t global_node = icell.gt(inode);
+            auto& entry = particle_Bmatrices[ip][inode];
+            entry.node = global_node;
 
             // Shape function gradients at particle location
             double dNI_dx = icell.shg(x_p, y_p, 0, inode);  
             double dNI_dy = icell.shg(x_p, y_p, 1, inode);  
 
             //x-column
-            B_matrices[ip][global_node].B(0,0) = dNI_dx;  
-            B_matrices[ip][global_node].B(2,0) = dNI_dy;  
+            entry.matrix(0,0) = dNI_dx;  
+            entry.matrix(2,0) = dNI_dy;  
 
              //y-column
-            B_matrices[ip][global_node].B(1,1) = dNI_dy;  
-            B_matrices[ip][global_node].B(2,1) = dNI_dx;  
+            entry.matrix(1,1) = dNI_dy;  
+            entry.matrix(2,1) = dNI_dx;  
         }
     }
-    return B_matrices;
+    return particle_Bmatrices;
 }
 
 // Function to assemble global external force vector in blocked DOF ordering
@@ -523,7 +522,7 @@ std::pair<idx_t, int> ElasticityAssembler::dof_to_grid_mapping(
 // Function to assemble global stiffness matrix
 Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
-    const std::vector<std::vector<BMatrix>>& B_matrices,
+    const particle_Bmatrices& particle_Bmatrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
     const ElasticityDOFMapping& dof_map) {
     
@@ -534,32 +533,33 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 
     // Step 3: Add stiffness contributions for active nodes only
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        auto icell = p.grid[p.ptcl_to_grd[ip]];
         double volume_p = p.dprops["V_p"][ip];
         
         // Compute element stiffness matrix contributions
         for (int i = 0; i < 4; ++i) {
-            idx_t inode = icell.gt(i);
+            idx_t inode = particle_Bmatrices[ip][i].node;
+            const auto& B_i = particle_Bmatrices[ip][i].matrix;
 
             idx_t x_idof = dof_map.pivot.x[inode];
             if (x_idof > 0) {
                 for (int j=0; j<4; ++j){
-                    idx_t jnode = icell.gt(j);
+                    idx_t jnode = particle_Bmatrices[ip][j].node;
+                    const auto& B_j = particle_Bmatrices[ip][j].matrix;
                     idx_t x_jdof = dof_map.pivot.x[jnode];
                     idx_t y_jdof = dof_map.pivot.y[jnode];
 
-                    double K_ij_xx= B_matrices[ip][inode].B.col(0).transpose() * 
+                    double K_ij_xx= B_i.col(0).transpose() * 
                                 D_matrices[ip] * 
-                                B_matrices[ip][jnode].B.col(0);
+                                B_j.col(0);
                     K_ij_xx*= volume_p;
 
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
                     } 
 
-                    double K_ij_xy= B_matrices[ip][inode].B.col(0).transpose() * 
+                    double K_ij_xy= B_i.col(0).transpose() * 
                                 D_matrices[ip] * 
-                                B_matrices[ip][jnode].B.col(1);
+                                B_j.col(1);
                     K_ij_xy*= volume_p;
 
                     if (y_jdof > 0) {
@@ -572,21 +572,22 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 
             if (y_idof > 0) {
                 for (int j=0; j<4; ++j){
-                    idx_t jnode = icell.gt(j);
+                    idx_t jnode = particle_Bmatrices[ip][j].node;
+                    const auto& B_j = particle_Bmatrices[ip][j].matrix;
                     idx_t x_jdof = dof_map.pivot.x[jnode];
                     idx_t y_jdof = dof_map.pivot.y[jnode];
 
-                    double K_ij_yx= B_matrices[ip][inode].B.col(1).transpose() * 
+                    double K_ij_yx= B_i.col(1).transpose() * 
                                 D_matrices[ip] * 
-                                B_matrices[ip][jnode].B.col(0);
+                                B_j.col(0);
                     K_ij_yx*= volume_p;
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, x_jdof - 1, K_ij_yx);
                     } 
 
-                    double K_ij_yy= B_matrices[ip][inode].B.col(1).transpose() * 
+                    double K_ij_yy= B_i.col(1).transpose() * 
                                 D_matrices[ip] * 
-                                B_matrices[ip][jnode].B.col(1);
+                                B_j.col(1);
                     K_ij_yy*= volume_p;
                     if (y_jdof > 0) {
                         mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
@@ -666,7 +667,7 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
 void ElasticityAssembler::compute_strain(
     const std::map<std::string, std::vector<double>>& grid_vars,
     particles_t& p,
-    const std::vector<std::vector<BMatrix>>& B_matrices) {
+    const particle_Bmatrices& particle_Bmatrices) {
 
     const auto& ux = grid_vars.at("ux");
     const auto& uy = grid_vars.at("uy");
@@ -675,19 +676,16 @@ void ElasticityAssembler::compute_strain(
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         Eigen::Vector3d strain = Eigen::Vector3d::Zero();
         
-        // Get the cell for this particle
-        auto icell = p.grid[p.ptcl_to_grd[ip]];
-        
-        // Sum contributions from all nodes in the cell (4 nodes for quadrilateral)
+        // Sum contributions from local particle-node entries (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
-            idx_t global_node = icell.gt(inode);
+            idx_t global_node = particle_Bmatrices[ip][inode].node;
             
             // Extract displacements for this node from grid_vars
             Eigen::Vector2d u_node;
             u_node << ux[global_node], uy[global_node];
 
             // Compute strain contribution: B * u_node
-            strain += B_matrices[ip][global_node].B * u_node;
+            strain += particle_Bmatrices[ip][inode].matrix * u_node;
         }
         
         // Increment particle strain properties (accumulate)
@@ -700,7 +698,7 @@ void ElasticityAssembler::compute_strain(
 // Function to compute internal force increment from particle stresses
 Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     particles_t& p,
-    const std::vector<std::vector<BMatrix>>& B_matrices,
+    const particle_Bmatrices& particle_Bmatrices,
     std::map<std::string, std::vector<double>>& grid_vars,
     const ElasticityDOFMapping& dof_map) {
 
@@ -725,15 +723,12 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
                    p.dprops["sigma_yy_p"][ip],
                    p.dprops["sigma_xy_p"][ip];
 
-        // Get the cell for this particle
-        auto icell = p.grid[p.ptcl_to_grd[ip]];
-        
-        // Loop over nodes in the cell (4 nodes for quadrilateral)
+        // Loop over local particle-node entries (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
-            idx_t global_node = icell.gt(inode);
+            idx_t global_node = particle_Bmatrices[ip][inode].node;
             
             // Get B-matrix for this particle-node combination
-            const auto& B_ip = B_matrices[ip][global_node].B;
+            const auto& B_ip = particle_Bmatrices[ip][inode].matrix;
             
             // Compute force contributions: f = B^T * sigma * A_p
             Eigen::Vector2d f_node = B_ip.transpose() * sigma_p * A_p;

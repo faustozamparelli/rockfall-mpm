@@ -49,9 +49,6 @@ int main() {
 
     // 1b) Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
-    double Ngrid_nodes;
-    Ngrid_nodes = grid.num_global_nodes();
-    
     // 1c) Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
 
@@ -86,7 +83,7 @@ int main() {
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         // 2b) compute B-matrices for all particles
-        auto B_matrices = EL_assembler.compute_B_matrices(ptcls, Ngrid_nodes);
+        auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
@@ -103,7 +100,7 @@ int main() {
             f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
                     EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, EL_dof_map);
          }
-        auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, EL_dof_map);
+        auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, particle_Bmatrices, grid_vars, EL_dof_map);
 
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
@@ -177,7 +174,7 @@ int main() {
                     auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
                     
                     // 4c) Assemble stiffness matrix
-                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, B_matrices, D_matrices, EL_dof_map);
+                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
                     K_global += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
@@ -196,13 +193,13 @@ int main() {
 
 
                     // 4f) Compute strains from displacement and update particle properties
-                    EL_assembler.compute_strain(grid_vars, ptcls, B_matrices);
+                    EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices);
                     
                     // 4g) Compute stresses from updated strains and update particle properties
                     EL_assembler.compute_stress(ptcls, D_matrices);
                     
                     // 4h) Compute internal force increment from particle stresses
-                    auto f_int = EL_assembler.compute_internal_forces(ptcls, B_matrices, grid_vars, EL_dof_map);
+                    auto f_int = EL_assembler.compute_internal_forces(ptcls, particle_Bmatrices, grid_vars, EL_dof_map);
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
                     res_u = (f_ext - f_ext_ref) - (f_int - f_int_ref);

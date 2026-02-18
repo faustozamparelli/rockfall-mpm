@@ -8,19 +8,24 @@
 #include <vector>           
 #include <map>
 #include <tuple>
+#include <array>
 
 using idx_t = dof::idx_t;
 using ElasticityDOFCounts = dof::VectorDOFCounts;
 using ElasticityPivotArrays = dof::VectorPivotArrays;
 using ElasticityDOFMapping = dof::VectorDOFMapping;
 
-struct BMatrix{
-    Eigen::Matrix<double, 3, 2> B;  // Single 3x2 matrix per particle
-    
-    BMatrix() {
-        B.setZero();
+struct ParticleNodeBMatrix {
+    idx_t node;
+    Eigen::Matrix<double, 3, 2> matrix;
+
+    ParticleNodeBMatrix() {
+        matrix.setZero();
     }
 };
+
+using ParticleLocalBMatrixSet = std::array<ParticleNodeBMatrix, 4>;
+using particle_Bmatrices = std::vector<ParticleLocalBMatrixSet>;
 
 class ElasticityAssembler {
 private:
@@ -47,8 +52,7 @@ public:
                                 const ElasticityDOFMapping& dof_map);
     
     // Precomputes strain-displacement B-matrices for all particles
-    std::vector<std::vector<BMatrix>> compute_B_matrices(particles_t& p, 
-                                            const double Nnodes);
+    particle_Bmatrices compute_B_matrices(particles_t& p);
     
     // Computes the DOF mapping
     ElasticityDOFMapping compute_elasticity_dof_mapping(particles_t& p, const std::map<std::string, std::vector<int>>& node_info);
@@ -77,7 +81,7 @@ public:
     // Assembles the global stiffness matrix using DOF mapping
     Eigen::SparseMatrix<double> assemble_global_stiffness_matrix(
         particles_t& p,
-        const std::vector<std::vector<BMatrix>>& B_matrices,
+        const particle_Bmatrices& particle_Bmatrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,
         const ElasticityDOFMapping& dof_map);
 
@@ -92,7 +96,7 @@ public:
     void compute_strain(
         const std::map<std::string, std::vector<double>>& grid_vars,
         particles_t& p,
-        const std::vector<std::vector<BMatrix>>& B_matrices);
+        const particle_Bmatrices& particle_Bmatrices);
 
     // Computes stress from strain and updates particle stress properties
     void compute_stress(
@@ -102,7 +106,7 @@ public:
     // Computes internal force increment from particle stresses in ptcls.dprops
     Eigen::VectorXd compute_internal_forces(
         particles_t& p,
-        const std::vector<std::vector<BMatrix>>& B_matrices,
+        const particle_Bmatrices& particle_Bmatrices,
         std::map<std::string, std::vector<double>>& grid_vars,
         const ElasticityDOFMapping& dof_map);
         
