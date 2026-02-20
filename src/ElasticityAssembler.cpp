@@ -5,6 +5,8 @@
 #include <algorithm> 
 #include <map>
 #include <tuple>  
+#include <chrono>
+#include <iomanip>
 
 
 // ElasticityAssembler constructor
@@ -525,6 +527,10 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     const particle_Bmatrices& particle_Bmatrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
     const ElasticityDOFMapping& dof_map) {
+
+    using clock = std::chrono::steady_clock;
+    using sec = std::chrono::duration<double>;
+    const auto t_total_start = clock::now();
     
     idx_t num_nodes = p.grid.num_global_nodes();
     
@@ -532,13 +538,31 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     mat_triplets.reserve(p.num_particles * 64);
 
     // Step 3: Add stiffness contributions for active nodes only
+    const auto t_element_start = clock::now();
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        double volume_p = p.dprops["V_p"][ip];
+        const double volume_p = p.dprops["V_p"][ip];
+        const auto& D = D_matrices[ip];
+        const double D00 = D(0,0);
+        const double D01 = D(0,1);
+        const double D02 = D(0,2);
+        const double D10 = D(1,0);
+        const double D11 = D(1,1);
+        const double D12 = D(1,2);
+        const double D20 = D(2,0);
+        const double D21 = D(2,1);
+        const double D22 = D(2,2);
         
         // Compute element stiffness matrix contributions
         for (int i = 0; i < 4; ++i) {
             idx_t inode = particle_Bmatrices[ip][i].node;
             const auto& B_i = particle_Bmatrices[ip][i].matrix;
+
+            const double bix0 = B_i(0,0);
+            const double bix1 = B_i(1,0);
+            const double bix2 = B_i(2,0);
+            const double biy0 = B_i(0,1);
+            const double biy1 = B_i(1,1);
+            const double biy2 = B_i(2,1);
 
             idx_t x_idof = dof_map.pivot.x[inode];
             if (x_idof > 0) {
@@ -548,19 +572,27 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     idx_t x_jdof = dof_map.pivot.x[jnode];
                     idx_t y_jdof = dof_map.pivot.y[jnode];
 
-                    double K_ij_xx= B_i.col(0).transpose() * 
-                                D_matrices[ip] * 
-                                B_j.col(0);
-                    K_ij_xx*= volume_p;
+                    const double bjx0 = B_j(0,0);
+                    const double bjx1 = B_j(1,0);
+                    const double bjx2 = B_j(2,0);
+                    const double bjy0 = B_j(0,1);
+                    const double bjy1 = B_j(1,1);
+                    const double bjy2 = B_j(2,1);
+
+                    const double d_bjx0 = D00*bjx0 + D01*bjx1 + D02*bjx2;
+                    const double d_bjx1 = D10*bjx0 + D11*bjx1 + D12*bjx2;
+                    const double d_bjx2 = D20*bjx0 + D21*bjx1 + D22*bjx2;
+                    const double d_bjy0 = D00*bjy0 + D01*bjy1 + D02*bjy2;
+                    const double d_bjy1 = D10*bjy0 + D11*bjy1 + D12*bjy2;
+                    const double d_bjy2 = D20*bjy0 + D21*bjy1 + D22*bjy2;
+
+                    double K_ij_xx = (bix0*d_bjx0 + bix1*d_bjx1 + bix2*d_bjx2) * volume_p;
 
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(x_idof - 1, x_jdof - 1, K_ij_xx);
                     } 
 
-                    double K_ij_xy= B_i.col(0).transpose() * 
-                                D_matrices[ip] * 
-                                B_j.col(1);
-                    K_ij_xy*= volume_p;
+                    double K_ij_xy = (bix0*d_bjy0 + bix1*d_bjy1 + bix2*d_bjy2) * volume_p;
 
                     if (y_jdof > 0) {
                         mat_triplets.emplace_back(x_idof - 1, dof_map.ndofs.x + y_jdof - 1, K_ij_xy);
@@ -577,18 +609,26 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     idx_t x_jdof = dof_map.pivot.x[jnode];
                     idx_t y_jdof = dof_map.pivot.y[jnode];
 
-                    double K_ij_yx= B_i.col(1).transpose() * 
-                                D_matrices[ip] * 
-                                B_j.col(0);
-                    K_ij_yx*= volume_p;
+                    const double bjx0 = B_j(0,0);
+                    const double bjx1 = B_j(1,0);
+                    const double bjx2 = B_j(2,0);
+                    const double bjy0 = B_j(0,1);
+                    const double bjy1 = B_j(1,1);
+                    const double bjy2 = B_j(2,1);
+
+                    const double d_bjx0 = D00*bjx0 + D01*bjx1 + D02*bjx2;
+                    const double d_bjx1 = D10*bjx0 + D11*bjx1 + D12*bjx2;
+                    const double d_bjx2 = D20*bjx0 + D21*bjx1 + D22*bjx2;
+                    const double d_bjy0 = D00*bjy0 + D01*bjy1 + D02*bjy2;
+                    const double d_bjy1 = D10*bjy0 + D11*bjy1 + D12*bjy2;
+                    const double d_bjy2 = D20*bjy0 + D21*bjy1 + D22*bjy2;
+
+                    double K_ij_yx = (biy0*d_bjx0 + biy1*d_bjx1 + biy2*d_bjx2) * volume_p;
                     if (x_jdof > 0) {
                         mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, x_jdof - 1, K_ij_yx);
                     } 
 
-                    double K_ij_yy= B_i.col(1).transpose() * 
-                                D_matrices[ip] * 
-                                B_j.col(1);
-                    K_ij_yy*= volume_p;
+                    double K_ij_yy = (biy0*d_bjy0 + biy1*d_bjy1 + biy2*d_bjy2) * volume_p;
                     if (y_jdof > 0) {
                         mat_triplets.emplace_back(dof_map.ndofs.x + y_idof - 1, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
                     }
@@ -599,8 +639,10 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 
         }
     }
+    const auto t_element_end = clock::now();
 
     // Enforce Dirichlet conditions by adding identity entries
+    const auto t_dirichlet_start = clock::now();
     for (idx_t i = 0; i < dof_map.pivot.x.size(); ++i) {
         if (dof_map.pivot.x[i] < 0) {
             idx_t row = dof_map.ndofs.x + dof_map.ndofs.y - dof_map.pivot.x[i] - 1;
@@ -613,10 +655,27 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
             mat_triplets.emplace_back(row, row, 1.0);
     }
 }
+    const auto t_dirichlet_end = clock::now();
     
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(dof_map.total_size, dof_map.total_size);
+    const auto t_sparse_build_start = clock::now();
     K_global.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
+    const auto t_sparse_build_end = clock::now();
+
+    const auto t_total_end = clock::now();
+    const double t_element = sec(t_element_end - t_element_start).count();
+    const double t_dirichlet = sec(t_dirichlet_end - t_dirichlet_start).count();
+    const double t_sparse_build = sec(t_sparse_build_end - t_sparse_build_start).count();
+    const double t_total = sec(t_total_end - t_total_start).count();
+
+    std::cout << "K assembly internals [s] -> element loop: " << std::fixed << std::setprecision(3) << t_element
+              << " | dirichlet: " << t_dirichlet
+              << " | setFromTriplets: " << t_sparse_build
+              << " | total: " << t_total
+              << " | triplets: " << mat_triplets.size()
+              << std::endl;
+
     return K_global;
 }
 

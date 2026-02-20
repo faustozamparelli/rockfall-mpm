@@ -5,6 +5,7 @@
 #include <map>
 #include <algorithm>
 #include <iomanip>  // Added for std::setw
+#include <chrono>
 #include <json.hpp>
 #include <particles.h>
 #include <Eigen/Dense>
@@ -19,12 +20,18 @@ using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 int main() {
 
+    using clock = std::chrono::steady_clock;
+    using sec = std::chrono::duration<double>;
+    const char* BOLD = "\033[1m";
+    const char* RESET = "\033[0m";
+
     /*==================================
                 USER SETTINGS
     ====================================*/
     bool is_phase_field = true;
     bool is_elasticity = true; 
     bool is_plane_stress = false;  // Set to true for plane stress, false for plane strain 
+    bool enable_csv_debug_output = false; // Set true to write CSV debug files
 
     // Set the directory path where the simulation data is stored
     std::string dataDir = "../data/kakouris_1/";
@@ -75,15 +82,19 @@ int main() {
                 STEP 2: TIME LOOP
     ========================================*/
     for (int time_it = 0; time_it < N_time_it; ++time_it) {
-        std::cout << std::endl;
-        std::cout << "Time step " << time_it + 1 << "/" << N_time_it << std::endl;
+        std::cout << "\n";
+        std::cout << BOLD << "===== TIME ITERATION " << (time_it + 1) << "/" << N_time_it << " =====" << RESET << "\n\n";
 
         // 2a) Create particle <-> grid connectivity
         ptcls.init_particle_mesh ();
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         // 2b) compute B-matrices for all particles
+        const auto t_b_start = clock::now();
         auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
+        const auto t_b_end = clock::now();
+        const double t_b_ms = sec(t_b_end - t_b_start).count();
+        std::cout << "B-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_b_ms << "\n\n";
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
@@ -133,6 +144,7 @@ int main() {
 
     
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
+            std::cout << BOLD << "--- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
             
             if (is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
@@ -164,31 +176,54 @@ int main() {
                 u.setZero();
 
                 for (int int_it = 0; int_it < N_int_it; ++int_it) {
-                    std::cout << "Inner iteration " << int_it + 1 << "/" << N_int_it << std::endl;
+                    std::cout << BOLD << "  > INTERNAL ITERATION " << (int_it + 1) << "/" << N_int_it << RESET << "\n";
+                    const auto t_int_start = clock::now();
 
                     // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
+                    const auto t_kpen_start = clock::now();
                     auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
+                    const auto t_kpen_end = clock::now();
+                    const double t_kpen_ms = sec(t_kpen_end - t_kpen_start).count();
+                    std::cout << "    K_penalty assembly [s]: " << std::fixed << std::setprecision(3) << t_kpen_ms << "\n";
                     res_u += (f_ext_penalty - f_int_penalty);
 
                      // 4b) compute constitutive matrices for all particles
+                    const auto t_d_start = clock::now();
                     auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, is_plane_stress);
+                    const auto t_d_end = clock::now();
+                    const double t_d_ms = sec(t_d_end - t_d_start).count();
+                    std::cout << "    D-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_d_ms << "\n";
                     
                     // 4c) Assemble stiffness matrix
+                    const auto t_k_start = clock::now();
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
+                    const auto t_k_end = clock::now();
+                    const double t_k_ms = sec(t_k_end - t_k_start).count();
+                    std::cout << "    K assembly [s]: " << std::fixed << std::setprecision(3) << t_k_ms << "\n";
+                    std::string prefix = dataDir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
+                    if (enable_csv_debug_output) {
+                        exportEigenToCSV(K_global, prefix + "_K.csv");
+                        exportEigenToCSV(K_penalty, prefix + "_Kpenalty.csv");
+                    }
                     K_global += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
+                    const auto t_solve_start = clock::now();
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
+                    const auto t_solve_end = clock::now();
 
-                    //std::string prefix = dataDir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
-                    //exportEigenToCSV(K_global, prefix + "_K.csv");
-                    //exportEigenToCSV(res_u, prefix + "_f.csv");
+                   
+                    if (enable_csv_debug_output) {
+                        exportEigenToCSV(res_u, prefix + "_f.csv");
+                    }
                     
 
                 
                     // 4e) Update displacements and store in grid_vars
                     u = EL_assembler.increment_displacement(du, u, grid_vars, EL_dof_map);
-                    //exportEigenToCSV(u, prefix + "_u.csv");
+                    if (enable_csv_debug_output) {
+                        exportEigenToCSV(u, prefix + "_u.csv");
+                    }
                        
 
 
@@ -223,7 +258,13 @@ int main() {
                 
                     // 4j) Check convergence
                     double res_el_norm = res_u.norm();  // L2 norm
-                    std::cout << "  Residual norm: " << res_el_norm << std::endl;
+                    const auto t_int_end = clock::now();
+                    const double t_solve_ms = sec(t_solve_end - t_solve_start).count();
+                    const double t_int_ms = sec(t_int_end - t_int_start).count();
+
+                    std::cout << "    Residual norm: " << res_el_norm << "\n";
+                    std::cout << "    Timing [s] -> solve: " << std::fixed << std::setprecision(3) << t_solve_ms
+                              << " | internal total: " << t_int_ms << "\n\n";
 
                     if (res_el_norm < tol_el) {
                         std::cout << " Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
