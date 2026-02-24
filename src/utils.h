@@ -12,6 +12,12 @@
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
+struct LoadPathPoint {
+    int step;
+    double vertical_displacement;
+    double applied_load;
+};
+
 // Function to export simulation results for visualization
 void export_data(const particles_t& ptcls, 
                 const std::map<std::string, std::vector<double>>& grid_vars,
@@ -46,5 +52,22 @@ void exportEigenToCSV(const Eigen::MatrixBase<Derived>& matrix,
 template<typename Scalar>
 void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix, 
                       const std::string& filename);
+
+// Append one point to load path diagram history
+void load_path_diagram(std::vector<LoadPathPoint>& history,
+                       int step,
+                       double vertical_displacement,
+                       double applied_load);
+
+// Build one load path point from current state
+LoadPathPoint build_load_path_point(const particles_t& ptcls,
+                                    const Eigen::VectorXd& f_ext,
+                                    idx_t ndofs_x,
+                                    idx_t ndofs_y,
+                                    int step);
+
+// Export load path diagram history to CSV
+void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
+                              const std::string& filename);
 
 #endif // UTILS_H

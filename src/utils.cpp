@@ -1,5 +1,6 @@
 #include "utils.h"
 #include <iomanip>
+#include <numeric>
 
 // Function to export simulation results for visualization
 void export_data(const particles_t& ptcls, 
@@ -166,6 +167,75 @@ void stepper::operator()(int n) {
     x[n] += ux[n];
     y[n] += uy[n];
     
+}
+
+void load_path_diagram(std::vector<LoadPathPoint>& history,
+                       int step,
+                       double vertical_displacement,
+                       double applied_load) {
+    history.push_back({step, vertical_displacement, applied_load});
+}
+
+LoadPathPoint build_load_path_point(const particles_t& ptcls,
+                                    const Eigen::VectorXd& f_ext,
+                                    idx_t ndofs_x,
+                                    idx_t ndofs_y,
+                                    int step) {
+    double applied_load = 0.0;
+    if (ndofs_y > 0) {
+        applied_load = f_ext.segment(ndofs_x, ndofs_y).sum();
+    }
+
+    double vertical_displacement = 0.0;
+    idx_t loaded_particles = 0;
+
+    if (ptcls.iprops.find("weak_bc_y") != ptcls.iprops.end()) {
+        const auto& weak_bc_y = ptcls.iprops.at("weak_bc_y");
+        const auto& weak_bc_y_val= ptcls.dprops.at("weak_bc_y_val");
+
+        for (idx_t p = 0; p < ptcls.num_particles; ++p) {
+            if (weak_bc_y[p] == 1 && std::abs(weak_bc_y_val[p]) > 0) {
+                vertical_displacement += ptcls.dprops.at("uy_p")[p];
+                ++loaded_particles;
+            }
+        }
+    }
+
+    if (loaded_particles > 0) {
+        vertical_displacement /= static_cast<double>(loaded_particles);
+    } else if (ptcls.num_particles > 0) {
+        vertical_displacement = std::accumulate(ptcls.dprops.at("uy_p").begin(),
+                                                ptcls.dprops.at("uy_p").end(),
+                                                0.0) / static_cast<double>(ptcls.num_particles);
+    }
+
+    return {step, vertical_displacement, applied_load};
+}
+
+void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
+                              const std::string& filename) {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+        std::cerr << "Error: Could not open file " << filename << " for writing." << std::endl;
+        return;
+    }
+
+    file << std::setprecision(16);
+    file << "step,vertical_displacement_step,penalty_reaction_load_step,vertical_displacement_cumulative,penalty_reaction_load_cumulative\n";
+    double cumulative_vertical_displacement = 0.0;
+    double cumulative_applied_load = 0.0;
+    for (const auto& point : history) {
+        cumulative_vertical_displacement += point.vertical_displacement;
+        cumulative_applied_load += point.applied_load;
+        file << point.step << ","
+             << point.vertical_displacement << ","
+             << point.applied_load << ","
+             << cumulative_vertical_displacement << ","
+             << cumulative_applied_load << "\n";
+    }
+
+    file.close();
+    std::cout << "Exported load path diagram to " << filename << std::endl;
 }
 
 // Template implementation for exporting Eigen dense matrices/vectors to CSV format

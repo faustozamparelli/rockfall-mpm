@@ -27,7 +27,8 @@ struct UserSettings {
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
                                 "sigma_xx_p", "sigma_yy_p", "sigma_xy_p",
-                                "ph_field_p", "H_p"};
+                                "ph_field_p", "H_p",
+                                "f_ext_penalty_x_p", "f_ext_penalty_y_p"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -82,6 +83,7 @@ int main() {
     LinearSolver linear_solver;
 
     Eigen::VectorXd f_ext;
+    std::vector<LoadPathPoint> load_path_history;
 
 
 
@@ -138,6 +140,7 @@ int main() {
         Eigen::SparseMatrix<double> K_ph;
         Eigen::VectorXd c;
         Eigen::VectorXd f_ph;
+        Eigen::VectorXd f_penalty_for_load = Eigen::VectorXd::Zero(EL_system_size);
 
         if (settings.is_phase_field) {
             // 3a) Assemble phase field right-hand side vector and map to Eigen vector
@@ -186,6 +189,16 @@ int main() {
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
                 res_u += (f_ext_penalty - f_int_penalty);
+                f_penalty_for_load = (f_ext_penalty - f_int_penalty);
+
+                // Map external penalty force to grid and then to particles for visualization
+                EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_x_g", 0, EL_dof_map);
+                EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_y_g", 1, EL_dof_map);
+                ptcls.dprops["f_ext_penalty_x_p"].assign(ptcls.num_particles, 0.0);
+                ptcls.dprops["f_ext_penalty_y_p"].assign(ptcls.num_particles, 0.0);
+                ptcls.g2p(grid_vars,
+                          {"f_ext_penalty_x_g", "f_ext_penalty_y_g"},
+                          {"f_ext_penalty_x_p", "f_ext_penalty_y_p"});
 
 
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
@@ -250,6 +263,7 @@ int main() {
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                     auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
                     res_u += (f_ext_penalty - f_int_penalty);
+                    f_penalty_for_load = (f_ext_penalty - f_int_penalty);  // store net penalty force for load path diagram
 
                     // Debug output: write forces to file
                     /*std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
@@ -313,6 +327,18 @@ int main() {
         ptcls.dprops.at("uy_p").assign(ptcls.num_particles, 0.0);
         ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
 
+        // Build load path point: applied vertical load vs vertical displacement
+        const auto load_point = build_load_path_point(ptcls,
+                                                      f_penalty_for_load,
+                                                      EL_dof_map.ndofs.x,
+                                                      EL_dof_map.ndofs.y,
+                                                      time_it + 1);
+        load_path_diagram(load_path_history,
+                          load_point.step,
+                          load_point.vertical_displacement,
+                          load_point.applied_load);
+        export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
+
         // Update particle positions using stepper
         stepper step(ptcls.x, ptcls.y, ptcls.dprops["ux_p"], ptcls.dprops["uy_p"]);
         for (size_t p = 0; p < ptcls.num_particles; ++p) {
@@ -323,6 +349,8 @@ int main() {
         export_data(ptcls, grid_vars, settings.data_dir, time_it + 1, "time", settings.particle_fields_to_export, settings.particle_export_format);
         
     } // End time loop
+
+    export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
     
     return 0;
 }
