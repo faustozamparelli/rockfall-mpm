@@ -845,7 +845,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
         double penalty_x = bc_x_pp[pid];
         double penalty_y = bc_y_pp[pid];
 
-        // Local non-zero entries of a row of sqrt(penalty)*N_i values.
+        // Local non-zero entries for the boundary operator row B (per direction).
         // We keep only active DOFs touched by this particle (max 4 per direction),
         // avoiding a dense (2 x total_size) temporary matrix.
         std::vector<idx_t> dof_ids_x;
@@ -864,30 +864,32 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
             if (isweak_bc_x[pid] == 1) {
                 auto dof_id = grid_to_dof_mapping(global_node,0, dof_map);
                 dof_ids_x.push_back(dof_id);
-                vals_x.push_back(std::sqrt(penalty_x) * N_i);
+                vals_x.push_back(N_i);
             }
             if (isweak_bc_y[pid] == 1) {
                 auto dof_id = grid_to_dof_mapping(global_node,1, dof_map);
                 dof_ids_y.push_back(dof_id);
-                vals_y.push_back(std::sqrt(penalty_y) * N_i);
+                vals_y.push_back(N_i);
 
             }       
         }
 
         if (isweak_bc_x[pid] == 1) {
-            // dot_u_x = (Bp_x * u), then:
-            // f_int_x += Bp_x^T * dot_u_x, f_ext_x += Bp_x^T * bc_x,
-            // K_x += Bp_x^T * Bp_x (outer product of local coefficients).
+            // dot_u_x = (B_x * u)
+            // then:
+            // f_int_x += penalty_x * B_x^T * dot_u_x
+            // f_ext_x += penalty_x * B_x^T * bc_x
+            // K_x += penalty_x * (B_x^T * B_x)
             double dot_u_x = 0.0;
             for (size_t j = 0; j < vals_x.size(); ++j) {
                 dot_u_x += vals_x[j] * displacement[dof_ids_x[j]];
             }
 
             for (size_t i = 0; i < vals_x.size(); ++i) {
-                f_ext_penalty[dof_ids_x[i]] += vals_x[i] * bc_x_val[pid];
-                f_int_penalty[dof_ids_x[i]] += vals_x[i] * dot_u_x;
+                f_ext_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * bc_x_val[pid];
+                f_int_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * dot_u_x;
                 for (size_t j = 0; j < vals_x.size(); ++j) {
-                    double val = vals_x[i] * vals_x[j];
+                    double val = penalty_x * vals_x[i] * vals_x[j];
                     if (std::abs(val) > 1e-15) {
                         penalty_triplets.emplace_back(dof_ids_x[i], dof_ids_x[j], val);
                     }
@@ -903,10 +905,10 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
             }
 
             for (size_t i = 0; i < vals_y.size(); ++i) {
-                f_ext_penalty[dof_ids_y[i]] += vals_y[i] * bc_y_val[pid];
-                f_int_penalty[dof_ids_y[i]] += vals_y[i] * dot_u_y;
+                f_ext_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * bc_y_val[pid];
+                f_int_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * dot_u_y;
                 for (size_t j = 0; j < vals_y.size(); ++j) {
-                    double val = vals_y[i] * vals_y[j];
+                    double val = penalty_y * vals_y[i] * vals_y[j];
                     if (std::abs(val) > 1e-15) {
                         penalty_triplets.emplace_back(dof_ids_y[i], dof_ids_y[j], val);
                     }

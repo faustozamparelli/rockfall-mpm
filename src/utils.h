@@ -17,7 +17,9 @@ void export_data(const particles_t& ptcls,
                 const std::map<std::string, std::vector<double>>& grid_vars,
                 const std::string& dataDir, 
                 int time, 
-                const std::string& label = "");
+                const std::string& label = "",
+                const std::vector<std::string>& particle_fields = {},
+                const std::string& particle_export_format = "csv");
 
 // Stepper class for updating particle positions
 class stepper {
