@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iomanip>  // Added for std::setw
 #include <chrono>
+#include <filesystem>
 #include <stdexcept>
 #include <json.hpp>
 #include <particles.h>
@@ -353,7 +354,10 @@ int main(int argc, char** argv) {
                           load_point.step,
                           load_point.vertical_displacement,
                           load_point.applied_load);
+        const auto t_io_loadpath_start = clock::now();
         export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
+        const auto t_io_loadpath_end = clock::now();
+        const double t_io_loadpath_s = sec(t_io_loadpath_end - t_io_loadpath_start).count();
 
         // Update particle positions using stepper
         stepper step(ptcls.x, ptcls.y, ptcls.dprops["ux_p"], ptcls.dprops["uy_p"]);
@@ -362,20 +366,45 @@ int main(int argc, char** argv) {
         }
       
         // Export simulation results for visualization
+        const auto t_io_export_start = clock::now();
         export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+        const auto t_io_export_end = clock::now();
+        const double t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
 
-        write_restart_checkpoint(settings.data_dir + "DATA_restart_latest.json",
+
+        const auto t_io_restart_step_start = clock::now();
+        const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
+        write_restart_checkpoint(current_restart_step_file,
                                  ptcls,
                                  grid_vars,
                                  bc_info,
                                  jfile["grid_properties"],
                                  current_step);
-        write_restart_checkpoint(settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json",
-                                 ptcls,
-                                 grid_vars,
-                                 bc_info,
-                                 jfile["grid_properties"],
-                                 current_step);
+
+        // Keep only current per-step restart file to limit disk usage
+        const int previous_step = current_step - 1;
+        if (previous_step >= settings.start_step + 1) {
+            const std::string previous_restart_step_file =
+                settings.data_dir + "DATA_restart_step_" + std::to_string(previous_step) + ".json";
+            std::error_code remove_ec;
+            std::filesystem::remove(previous_restart_step_file, remove_ec);
+            if (remove_ec) {
+                std::cerr << "  Warning: could not remove old restart file "
+                          << previous_restart_step_file
+                          << " (" << remove_ec.message() << ")"
+                          << std::endl;
+            }
+        }
+        const auto t_io_restart_step_end = clock::now();
+        const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();
+
+        const double t_io_total_s = t_io_loadpath_s + t_io_export_s + t_io_restart_step_s;
+        std::cout << "  Output I/O timing [s]"
+                  << " | load_path=" << std::fixed << std::setprecision(3) << t_io_loadpath_s
+                  << " | export_data=" << t_io_export_s
+                  << " | restart_step=" << t_io_restart_step_s
+                  << " | total=" << t_io_total_s
+                  << std::endl;
         
     } // End time loop
 
