@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iomanip>  // Added for std::setw
 #include <chrono>
+#include <stdexcept>
 #include <json.hpp>
 #include <particles.h>
 #include <Eigen/Dense>
@@ -28,7 +29,8 @@ struct UserSettings {
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
                                 "sigma_xx_p", "sigma_yy_p", "sigma_xy_p",
                                 "ph_field_p", "H_p",
-                                "f_ext_penalty_x_p", "f_ext_penalty_y_p"};
+                                "f_ext_penalty_x_p", "f_ext_penalty_y_p",
+                                "f_int_penalty_x_p", "f_int_penalty_y_p"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -39,12 +41,40 @@ struct UserSettings {
 
     double tol_ph = 1e-8;
     double tol_el = 1e-5;
+
+    int start_step = 0;
 };
 
-int main() {
+static void write_restart_checkpoint(const std::string& filename,
+                                     const particles_t& ptcls,
+                                     const std::map<std::string, std::vector<double>>& grid_vars,
+                                     const std::map<std::string, std::vector<int>>& bc_info,
+                                     const nlohmann::json& grid_properties,
+                                     int step)
+{
+    nlohmann::json out;
+    out["num_particles"] = ptcls.num_particles;
+    out["x"] = ptcls.x;
+    out["y"] = ptcls.y;
+    out["dprops"] = ptcls.dprops;
+    out["iprops"] = ptcls.iprops;
+    out["grid_vars"] = grid_vars;
+    out["node_info"] = bc_info;
+    out["grid_properties"] = grid_properties;
+    out["saved_step"] = step;
+
+    std::ofstream outbuf(filename);
+    if (!outbuf.is_open()) {
+        throw std::runtime_error("Could not open restart checkpoint file for writing: " + filename);
+    }
+    outbuf << out.dump();
+}
+
+int main(int argc, char** argv) {
 
     using clock = std::chrono::steady_clock;
     using sec = std::chrono::duration<double>;
+
     const char* BOLD = "\033[1m";
     const char* RESET = "\033[0m";
 
@@ -52,6 +82,25 @@ int main() {
                 USER SETTINGS
     ====================================*/
     UserSettings settings;
+
+    if (argc > 1) {
+        settings.data_file = argv[1];
+    }
+    if (argc > 2) {
+        settings.n_time_it = std::stoi(argv[2]);
+    }
+    if (argc > 3) {
+        settings.start_step = std::stoi(argv[3]);
+    }
+
+    auto last_slash = settings.data_file.find_last_of("/");
+    if (last_slash != std::string::npos) {
+        settings.data_dir = settings.data_file.substr(0, last_slash + 1);
+    }
+
+    std::cout << "Input file: " << settings.data_file << "\n"
+              << "Steps this run: " << settings.n_time_it << "\n"
+              << "Start step index: " << settings.start_step << "\n";
 
     
     /*=================================================
@@ -74,8 +123,8 @@ int main() {
     std::map<std::string, std::vector<int>> bc_info=
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
-    // 1e) Export initial conditions to paraview (time = 0)
-    export_data(ptcls, grid_vars, settings.data_dir, 0, "time", settings.particle_fields_to_export, settings.particle_export_format);
+    // 1e) Export initial conditions to paraview (time = start_step)
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
 
     //  1f) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
@@ -83,7 +132,8 @@ int main() {
     LinearSolver linear_solver;
 
     Eigen::VectorXd f_ext;
-    std::vector<LoadPathPoint> load_path_history;
+    std::vector<LoadPathPoint> load_path_history =
+        import_load_path_diagram(settings.data_dir + "load_path_diagram.csv");
 
 
 
@@ -91,19 +141,17 @@ int main() {
                 STEP 2: TIME LOOP
     ========================================*/
     for (int time_it = 0; time_it < settings.n_time_it; ++time_it) {
+        const int current_step = settings.start_step + time_it + 1;
         std::cout << "\n";
-        std::cout << BOLD << "===== TIME ITERATION " << (time_it + 1) << "/" << settings.n_time_it << " =====" << RESET << "\n\n";
+        std::cout << BOLD << "===== TIME ITERATION " << (time_it + 1) << "/" << settings.n_time_it
+                  << " (global step " << current_step << ") =====" << RESET << "\n\n";
 
         // 2a) Create particle <-> grid connectivity
         ptcls.init_particle_mesh ();
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         // 2b) compute B-matrices for all particles
-        const auto t_b_start = clock::now();
         auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
-        const auto t_b_end = clock::now();
-        const double t_b_ms = sec(t_b_end - t_b_start).count();
-        std::cout << "B-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_b_ms << "\n\n";
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
@@ -112,15 +160,14 @@ int main() {
         // 2d) Compute DOF mapping for phase field [active]
         auto PF_dof_map = PF_assembler.compute_phasefield_dof_mapping(ptcls);
 
-        // 2e) Before cleaning the grid vars, compute internal and external forces at beginning of time step
+        // 2e) Before cleaning the grid vars, compute external forces at beginning of time step
         Eigen::VectorXd f_ext_ref(EL_system_size); 
-        if (time_it==0) {
+        if (current_step == 1) {
             f_ext_ref=Eigen::VectorXd::Zero(EL_system_size);
          } else {
             f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
                     EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, EL_dof_map);
          }
-        auto f_int_ref = EL_assembler.compute_internal_forces(ptcls, particle_Bmatrices, grid_vars, EL_dof_map);
 
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
@@ -154,7 +201,7 @@ int main() {
 
     
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
-            std::cout << BOLD << "--- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
+            std::cout << BOLD << "  --- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
             
             if (settings.is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
@@ -183,118 +230,89 @@ int main() {
             if (settings.is_elasticity) {
                 
                 // 4a) Initialize displacement vector
-                Eigen::VectorXd  u(EL_system_size);
-                u.setZero();
+                Eigen::VectorXd  Du(EL_system_size);
+                Du.setZero();
+                ParticleStrainState strain_state(ptcls.num_particles);
+                ParticleStressState stress_state(ptcls.num_particles);
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
+                auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
                 res_u += (f_ext_penalty - f_int_penalty);
                 f_penalty_for_load = (f_ext_penalty - f_int_penalty);
 
-                // Map external penalty force to grid and then to particles for visualization
-                EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_x_g", 0, EL_dof_map);
-                EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_y_g", 1, EL_dof_map);
-                ptcls.dprops["f_ext_penalty_x_p"].assign(ptcls.num_particles, 0.0);
-                ptcls.dprops["f_ext_penalty_y_p"].assign(ptcls.num_particles, 0.0);
-                ptcls.g2p(grid_vars,
-                          {"f_ext_penalty_x_g", "f_ext_penalty_y_g"},
-                          {"f_ext_penalty_x_p", "f_ext_penalty_y_p"});
-
-
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
-                    std::cout << BOLD << "  > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
-                    const auto t_int_start = clock::now();
-
+                    std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
+                    const auto t_inner_start = clock::now();
                    
                      // 4b) compute constitutive matrices for all particles
-                    const auto t_d_start = clock::now();
-                    auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, settings.is_plane_stress);
-                    const auto t_d_end = clock::now();
-                    const double t_d_ms = sec(t_d_end - t_d_start).count();
-                    std::cout << "    D-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_d_ms << "\n";
+                    const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
+                    auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress);
                     
                     // 4c) Assemble stiffness matrix
-                    const auto t_k_start = clock::now();
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
-                    const auto t_k_end = clock::now();
-                    const double t_k_ms = sec(t_k_end - t_k_start).count();
-                    std::cout << "    K assembly [s]: " << std::fixed << std::setprecision(3) << t_k_ms << "\n";
-                    std::string prefix = settings.data_dir + "elasticity_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it)+ "_int" + std::to_string(int_it);
-                    if (settings.enable_csv_debug_output) {
-                        exportEigenToCSV(K_global, prefix + "_K.csv");
-                        exportEigenToCSV(K_penalty, prefix + "_Kpenalty.csv");
-                    }
+                    
                     K_global += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
-                    const auto t_solve_start = clock::now();
                     Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
-                    const auto t_solve_end = clock::now();
 
-                   
-                    if (settings.enable_csv_debug_output) {
-                        exportEigenToCSV(res_u, prefix + "_f.csv");
-                    }
+                    // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
+                    EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
                     
-
-                
-                    // 4e) Update displacements and store in grid_vars
-                    u = EL_assembler.increment_displacement(du, u, grid_vars, EL_dof_map);
-                    if (settings.enable_csv_debug_output) {
-                        exportEigenToCSV(u, prefix + "_u.csv");
-                    }
-                       
-
-
-                    // 4f) Compute strains from displacement and update particle properties
-                    EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices);
+                    // 4f) Compute strain state from displacement increment
+                    strain_state= EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices);
                     
-                    // 4g) Compute stresses from updated strains and update particle properties
-                    EL_assembler.compute_stress(ptcls, D_matrices);
+                    // 4g) Compute stress state from strain state
+                    stress_state = EL_assembler.compute_stress(ptcls, strain_state, D_matrices);
                     
                     // 4h) Compute internal force increment from particle stresses
-                    auto f_int = EL_assembler.compute_internal_forces(ptcls, particle_Bmatrices, grid_vars, EL_dof_map);
+                    auto f_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                    res_u = (f_ext - f_ext_ref) - (f_int - f_int_ref);
+                    res_u = (f_ext - f_ext_ref) - f_int;
                     // Set Dirichlet nodes residual to zero
                     res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, u, EL_dof_map);
+                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
                     res_u += (f_ext_penalty - f_int_penalty);
                     f_penalty_for_load = (f_ext_penalty - f_int_penalty);  // store net penalty force for load path diagram
-
-                    // Debug output: write forces to file
-                    /*std::ofstream force_file(dataDir + "forces_debug_time" + std::to_string(time_it) + "_iter" + std::to_string(int_it) + ".txt");
-                    force_file << std::setw(20) << "f_ext" 
-                               << std::setw(20) << "f_ext_ref" 
-                               << std::setw(20) << "f_int" 
-                               << std::setw(20) << "f_int_ref" << std::endl;
-                    for (idx_t i = 0; i < f_ext.size(); ++i) {
-                        force_file << std::setw(20) << f_ext(i) 
-                                   << std::setw(20) << f_ext_ref(i) 
-                                   << std::setw(20) << f_int(i) 
-                                   << std::setw(20) << f_int_ref(i) << std::endl;
-                    }
-                    force_file.close();*/
 
                 
                     // 4j) Check convergence
                     double res_el_norm = res_u.norm();  // L2 norm
-                    const auto t_int_end = clock::now();
-                    const double t_solve_ms = sec(t_solve_end - t_solve_start).count();
-                    const double t_int_ms = sec(t_int_end - t_int_start).count();
 
                     std::cout << "    Residual norm: "
                               << std::scientific << std::setprecision(6)
                               << res_el_norm
-                              << std::defaultfloat << "\n";
-                    std::cout << "    Timing [s] -> solve: " << std::fixed << std::setprecision(3) << t_solve_ms
-                              << " | internal total: " << t_int_ms << "\n\n";
+                              << std::defaultfloat << "\n\n";
+
+                    const auto t_inner_end = clock::now();
+                    const double t_inner_s = sec(t_inner_end - t_inner_start).count();
+                    std::cout << "    Inner iteration total [s]: " << std::fixed << std::setprecision(3)
+                              << t_inner_s << "\n\n";
 
                     if (res_el_norm < settings.tol_el) {
-                        std::cout << " Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
+                        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                            ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
+                            ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
+                            ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
+
+                            ptcls.dprops["sigma_xx_p"][ip] = stress_state.sxx[ip];
+                            ptcls.dprops["sigma_yy_p"][ip] = stress_state.syy[ip];
+                            ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
+                        }
+
+                        EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_x_g", 0, EL_dof_map);
+                        EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_y_g", 1, EL_dof_map);
+                        EL_assembler.map_dof_vec_to_gridvar(f_int_penalty, grid_vars, "f_int_penalty_x_g", 0, EL_dof_map);
+                        EL_assembler.map_dof_vec_to_gridvar(f_int_penalty, grid_vars, "f_int_penalty_y_g", 1, EL_dof_map);
+
+                        ptcls.g2p(grid_vars,
+                                  {"f_ext_penalty_x_g", "f_ext_penalty_y_g", "f_int_penalty_x_g", "f_int_penalty_y_g"},
+                                  {"f_ext_penalty_x_p", "f_ext_penalty_y_p", "f_int_penalty_x_p", "f_int_penalty_y_p"});
+
+                        std::cout << "    Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
                         break;
                     }
 
@@ -312,27 +330,25 @@ int main() {
             }
 
             double res_ph_norm = res_ph.norm();
-            std::cout << " Phase field residual norm: "
+            std::cout << "  Phase field residual norm: "
                       << std::scientific << std::setprecision(6)
                       << res_ph_norm
                       << std::defaultfloat << std::endl;
             if (res_ph_norm < settings.tol_ph) {
-                std::cout << " Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
+                std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
                 break;
             }            
         }
         
         // Grid to particles: displacement at particles
-        ptcls.dprops.at("ux_p").assign(ptcls.num_particles, 0.0);
-        ptcls.dprops.at("uy_p").assign(ptcls.num_particles, 0.0);
-        ptcls.g2p(grid_vars, {"ux", "uy"}, {"ux_p", "uy_p"});
+        ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
 
         // Build load path point: applied vertical load vs vertical displacement
         const auto load_point = build_load_path_point(ptcls,
                                                       f_penalty_for_load,
                                                       EL_dof_map.ndofs.x,
                                                       EL_dof_map.ndofs.y,
-                                                      time_it + 1);
+                                                      current_step);
         load_path_diagram(load_path_history,
                           load_point.step,
                           load_point.vertical_displacement,
@@ -346,7 +362,20 @@ int main() {
         }
       
         // Export simulation results for visualization
-        export_data(ptcls, grid_vars, settings.data_dir, time_it + 1, "time", settings.particle_fields_to_export, settings.particle_export_format);
+        export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+
+        write_restart_checkpoint(settings.data_dir + "DATA_restart_latest.json",
+                                 ptcls,
+                                 grid_vars,
+                                 bc_info,
+                                 jfile["grid_properties"],
+                                 current_step);
+        write_restart_checkpoint(settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json",
+                                 ptcls,
+                                 grid_vars,
+                                 bc_info,
+                                 jfile["grid_properties"],
+                                 current_step);
         
     } // End time loop
 

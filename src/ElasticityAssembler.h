@@ -27,6 +27,30 @@ struct ParticleNodeBMatrix {
 using ParticleLocalBMatrixSet = std::array<ParticleNodeBMatrix, 4>;
 using particle_Bmatrices = std::vector<ParticleLocalBMatrixSet>;
 
+struct ParticleStrainState {
+        std::vector<double> exx;
+        std::vector<double> eyy;
+        std::vector<double> gxy;
+
+        ParticleStrainState() = default;
+        explicit ParticleStrainState(idx_t num_particles)
+                : exx(num_particles, 0.0),
+                    eyy(num_particles, 0.0),
+                    gxy(num_particles, 0.0) {}
+};
+
+            struct ParticleStressState {
+                std::vector<double> sxx;
+                std::vector<double> syy;
+                std::vector<double> sxy;
+
+                ParticleStressState() = default;
+                explicit ParticleStressState(idx_t num_particles)
+                    : sxx(num_particles, 0.0),
+                        syy(num_particles, 0.0),
+                        sxy(num_particles, 0.0) {}
+            };
+
 class ElasticityAssembler {
 private:
     
@@ -76,6 +100,7 @@ public:
 
     // Computes constitutive matrices for all particles
     std::vector<Eigen::Matrix3d> compute_constitutive_matrices(particles_t& p, 
+                                                               const ParticleStrainState* strain_state,
                                                                bool is_plane_stress = true);
 
     // Assembles the global stiffness matrix using DOF mapping
@@ -92,20 +117,22 @@ public:
         std::map<std::string, std::vector<double>>& grid_vars,
         const ElasticityDOFMapping& dof_map);
 
-    // Computes strains from displacement and updates particle properties
-    void compute_strain(
+    // Computes strains from displacement and returns particle strain values
+    ParticleStrainState compute_strain(
         const std::map<std::string, std::vector<double>>& grid_vars,
         particles_t& p,
         const particle_Bmatrices& particle_Bmatrices);
 
-    // Computes stress from strain and updates particle stress properties
-    void compute_stress(
+    // Computes stress from provided strain state and returns particle stress values
+    ParticleStressState compute_stress(
         particles_t& p,
+        const ParticleStrainState& strain_state,
         const std::vector<Eigen::Matrix3d>& D_matrices);
 
-    // Computes internal force increment from particle stresses in ptcls.dprops
+    // Computes internal force increment from stress_state and reference sigma_p in ptcls.dprops
     Eigen::VectorXd compute_internal_forces(
         particles_t& p,
+        const ParticleStressState& stress_state,
         const particle_Bmatrices& particle_Bmatrices,
         std::map<std::string, std::vector<double>>& grid_vars,
         const ElasticityDOFMapping& dof_map);

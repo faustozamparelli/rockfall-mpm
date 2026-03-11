@@ -70,4 +70,7 @@ LoadPathPoint build_load_path_point(const particles_t& ptcls,
 void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
                               const std::string& filename);
 
+// Import load path diagram history from CSV if file exists
+std::vector<LoadPathPoint> import_load_path_diagram(const std::string& filename);
+
 #endif // UTILS_H

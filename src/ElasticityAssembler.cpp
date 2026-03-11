@@ -81,6 +81,10 @@ void ElasticityAssembler::map_dof_vec_to_gridvar(
 // Function to precompute B-matrices for all particles
 particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
 //for each particle we store 4 B-matrices corresponding to the 4 nodes of the cell it lies in
+    using clock = std::chrono::steady_clock;
+    using sec = std::chrono::duration<double>;
+    const auto t_start = clock::now();
+
     particle_Bmatrices particle_Bmatrices(p.num_particles); 
     for (idx_t ip=0; ip<p.num_particles;++ip){
 
@@ -109,6 +113,11 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
             entry.matrix(2,1) = dNI_dx;  
         }
     }
+
+    const auto t_end = clock::now();
+    const double t_ms = sec(t_end - t_start).count();
+    std::cout << "  B-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_ms << "\n\n";
+
     return particle_Bmatrices;
 }
 
@@ -119,26 +128,34 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     const ElasticityDOFMapping& dof_map) {
     
         idx_t num_active=0;
+    const auto& b_x_p = p.dprops.at("b_x_p");
+    const auto& b_y_p = p.dprops.at("b_y_p");
+    const auto& t_x_p = p.dprops.at("t_x_p");
+    const auto& t_y_p = p.dprops.at("t_y_p");
+    const auto& V_p = p.dprops.at("V_p");
+    auto& f_ext_x_p = p.dprops["f_ext_x_p"];
+    auto& f_ext_y_p = p.dprops["f_ext_y_p"];
+
     // Step 1: Compute external forces at particle level
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle properties
-        double b_x = p.dprops["b_x_p"][ip];  // Body force x-component
-        double b_y = p.dprops["b_y_p"][ip];  // Body force y-component
+        double b_x = b_x_p[ip];  // Body force x-component
+        double b_y = b_y_p[ip];  // Body force y-component
 
-        double t_x = p.dprops["t_x_p"][ip];  // Traction force x-component
-        double t_y = p.dprops["t_y_p"][ip];  // Traction force y-component
+        double t_x = t_x_p[ip];  // Traction force x-component
+        double t_y = t_y_p[ip];  // Traction force y-component
         
         // Get particle volume 
-        double V_p = p.dprops["V_p"][ip];
+        double Vp = V_p[ip];
         
         // Compute total external forces: body forces (volumetric) + traction forces (surface)
         // Body forces are multiplied by volume, traction forces are applied directly
-        double f_ext_x = b_x * V_p + t_x * V_p;
-        double f_ext_y = b_y * V_p + t_y * V_p;
+        double f_ext_x = b_x * Vp + t_x * Vp;
+        double f_ext_y = b_y * Vp + t_y * Vp;
         
         // Store external forces in particle properties
-        p.dprops["f_ext_x_p"][ip] = f_ext_x;
-        p.dprops["f_ext_y_p"][ip] = f_ext_y;
+        f_ext_x_p[ip] = f_ext_x;
+        f_ext_y_p[ip] = f_ext_y;
     }
     
     // Step 2: Use p2g kernel to map particle external forces to grid nodes
@@ -157,15 +174,27 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
 // Function to compute constitutive matrices for all particles
 std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     particles_t& p, 
+    const ParticleStrainState* strain_state,
     bool is_plane_stress) {
+    using clock = std::chrono::steady_clock;
+    using sec = std::chrono::duration<double>;
+    const auto t_start = clock::now();
+
+    const auto& Young_p = p.dprops.at("Young_p");
+    const auto& Poisson_p = p.dprops.at("Poisson_p");
+    const auto& k_p = p.dprops.at("k_p");
+    const auto& ph_field_p = p.dprops.at("ph_field_p");
+    const auto& eps_xx_p = p.dprops.at("eps_xx_p");
+    const auto& eps_yy_p = p.dprops.at("eps_yy_p");
+    const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
     
     std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
     
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        double E = p.dprops["Young_p"][ip];   // Young's modulus
-        double nu = p.dprops["Poisson_p"][ip]; // Poisson's ratio
-        double k=p.dprops["k_p"][ip];
+        double E = Young_p[ip];   // Young's modulus
+        double nu = Poisson_p[ip]; // Poisson's ratio
+        double k=k_p[ip];
 
          // Compute Lamé parameters
         double lambda, mu;
@@ -178,7 +207,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         }
 
         //compute degradation form phase field
-        auto c=p.dprops["ph_field_p"][ip];
+        auto c=ph_field_p[ip];
         auto g=(1-k)*c*c+k;
         Eigen::Matrix3d D;
         D.setZero();
@@ -191,10 +220,10 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         }
         else
         {
-            //get strain from particle properties
-            double exx = p.dprops["eps_xx_p"][ip];
-            double eyy = p.dprops["eps_yy_p"][ip];
-            double gxy = p.dprops["gamma_xy_p"][ip]; // engineering shear strain
+            // use provided strain state (inner iterations) or committed strain in dprops (first inner iteration)
+            double exx = strain_state ? strain_state->exx[ip] : eps_xx_p[ip];
+            double eyy = strain_state ? strain_state->eyy[ip] : eps_yy_p[ip];
+            double gxy = strain_state ? strain_state->gxy[ip] : gamma_xy_p[ip];
 
             // eigenvalues of strain tensor
             double trace = exx + eyy;
@@ -284,6 +313,10 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
         // Store constitutive matrix for this particle
         D_matrices[ip] = D;
     }
+
+    const auto t_end = clock::now();
+    const double t_ms = sec(t_end - t_start).count();
+    std::cout << "      D-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_ms << "\n";
         
     return D_matrices;
 }
@@ -293,14 +326,22 @@ void ElasticityAssembler::compute_History_Field(
     particles_t& p, 
     bool is_plane_stress) {
     
+    const auto& Young_p = p.dprops.at("Young_p");
+    const auto& Poisson_p = p.dprops.at("Poisson_p");
+    const auto& k_p = p.dprops.at("k_p");
+    auto& H_p = p.dprops["H_p"];
+    const auto& eps_xx_p = p.dprops.at("eps_xx_p");
+    const auto& eps_yy_p = p.dprops.at("eps_yy_p");
+    const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
+
     std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
     
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        double E = p.dprops["Young_p"][ip];   // Young's modulus
-        double nu = p.dprops["Poisson_p"][ip]; // Poisson's ratio
-        double k=p.dprops["k_p"][ip];
-        double H=p.dprops["H_p"][ip];
+        double E = Young_p[ip];   // Young's modulus
+        double nu = Poisson_p[ip]; // Poisson's ratio
+        double k=k_p[ip];
+        double H=H_p[ip];
 
          // Compute Lamé parameters
         double lambda, mu;
@@ -316,9 +357,9 @@ void ElasticityAssembler::compute_History_Field(
         auto macaulay = [](double x) { return std::max(0.0, x); };
 
         //get strain from particle properties
-        double exx = p.dprops["eps_xx_p"][ip];
-        double eyy = p.dprops["eps_yy_p"][ip];
-        double gxy = p.dprops["gamma_xy_p"][ip]; // engineering shear strain
+        double exx = eps_xx_p[ip];
+        double eyy = eps_yy_p[ip];
+        double gxy = gamma_xy_p[ip]; // engineering shear strain
 
         // eigenvalues of strain tensor
         double trace = exx + eyy;
@@ -359,7 +400,7 @@ void ElasticityAssembler::compute_History_Field(
             H=psi_el_plus;
         }
         // otherwise H remains unchanged
-        p.dprops["H_p"][ip]=H;           
+        H_p[ip]=H;           
 
     }
 }
@@ -531,6 +572,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     using clock = std::chrono::steady_clock;
     using sec = std::chrono::duration<double>;
     const auto t_total_start = clock::now();
+    const auto& V_p = p.dprops.at("V_p");
     
     idx_t num_nodes = p.grid.num_global_nodes();
     
@@ -540,7 +582,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     // Step 3: Add stiffness contributions for active nodes only
     const auto t_element_start = clock::now();
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        const double volume_p = p.dprops["V_p"][ip];
+        const double volume_p = V_p[ip];
         const auto& D = D_matrices[ip];
         const double D00 = D(0,0);
         const double D01 = D(0,1);
@@ -669,7 +711,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     const double t_sparse_build = sec(t_sparse_build_end - t_sparse_build_start).count();
     const double t_total = sec(t_total_end - t_total_start).count();
 
-    std::cout << "K assembly internals [s] -> element loop: " << std::fixed << std::setprecision(3) << t_element
+    std::cout << "      K assembly internals [s] -> element loop: " << std::fixed << std::setprecision(3) << t_element
               << " | dirichlet: " << t_dirichlet
               << " | setFromTriplets: " << t_sparse_build
               << " | total: " << t_total
@@ -679,84 +721,93 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     return K_global;
 }
 
-// Function to compute stress from strain and update particle properties
-void ElasticityAssembler::compute_stress(
+// Function to compute stress from strain state and return particle stress state
+ParticleStressState ElasticityAssembler::compute_stress(
     particles_t& p,
+    const ParticleStrainState& strain_state,
     const std::vector<Eigen::Matrix3d>& D_matrices) {
+
+    ParticleStressState stress_state(p.num_particles);
     
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        // Read strain from particle properties
         Eigen::Vector3d eps;
-        eps << p.dprops["eps_xx_p"][ip],
-               p.dprops["eps_yy_p"][ip],
-               p.dprops["gamma_xy_p"][ip];
+        eps << strain_state.exx[ip],
+               strain_state.eyy[ip],
+               strain_state.gxy[ip];
         
         // Compute stress: sigma = D * eps
         Eigen::Vector3d sigma = D_matrices[ip] * eps;
-        
-        // Update particle stress properties
-        p.dprops["sigma_xx_p"][ip] = sigma(0);
-        p.dprops["sigma_yy_p"][ip] = sigma(1);
-        p.dprops["sigma_xy_p"][ip] = sigma(2);
+
+        stress_state.sxx[ip] = sigma(0);
+        stress_state.syy[ip] = sigma(1);
+        stress_state.sxy[ip] = sigma(2);
     }
+
+    return stress_state;
 }
 
 // Function to increment displacement and store it in grid_vars
 Eigen::VectorXd ElasticityAssembler::increment_displacement(
     const Eigen::VectorXd& du,
-    Eigen::VectorXd& u,
+    Eigen::VectorXd& Du,
     std::map<std::string, std::vector<double>>& grid_vars,
     const ElasticityDOFMapping& dof_map) {
     
-    // Update displacement
-    u += du;
+    // Update displacement increment
+    Du += du;
     
     // Get number of nodes from grid_vars
     size_t num_nodes = grid_vars["ux"].size();
     
     // Store grid displacements in grid_vars
-    map_dof_vec_to_gridvar(u, grid_vars, "ux", 0, dof_map);
-    map_dof_vec_to_gridvar(u, grid_vars, "uy", 1, dof_map);
+    map_dof_vec_to_gridvar(Du, grid_vars, "Dux", 0, dof_map);
+    map_dof_vec_to_gridvar(Du, grid_vars, "Duy", 1, dof_map);
    
-    return u;
+    return Du;
 }
 
-// Function to compute strains from displacement and update particle properties
-void ElasticityAssembler::compute_strain(
+// Function to compute strains from displacement and return particle strain state
+ParticleStrainState ElasticityAssembler::compute_strain(
     const std::map<std::string, std::vector<double>>& grid_vars,
     particles_t& p,
     const particle_Bmatrices& particle_Bmatrices) {
 
-    const auto& ux = grid_vars.at("ux");
-    const auto& uy = grid_vars.at("uy");
+    const auto& Dux = grid_vars.at("Dux");
+    const auto& Duy = grid_vars.at("Duy");
+    const auto& eps_xx_p = p.dprops.at("eps_xx_p");
+    const auto& eps_yy_p = p.dprops.at("eps_yy_p");
+    const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
+    ParticleStrainState strain_state(p.num_particles);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        Eigen::Vector3d strain = Eigen::Vector3d::Zero();
+        Eigen::Vector3d Dstrain = Eigen::Vector3d::Zero();
         
         // Sum contributions from local particle-node entries (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
             idx_t global_node = particle_Bmatrices[ip][inode].node;
             
             // Extract displacements for this node from grid_vars
-            Eigen::Vector2d u_node;
-            u_node << ux[global_node], uy[global_node];
+            Eigen::Vector2d Du_node;
+            Du_node << Dux[global_node], Duy[global_node];
 
             // Compute strain contribution: B * u_node
-            strain += particle_Bmatrices[ip][inode].matrix * u_node;
+            Dstrain += particle_Bmatrices[ip][inode].matrix * Du_node;
         }
         
-        // Increment particle strain properties (accumulate)
-        p.dprops["eps_xx_p"][ip] = strain(0);
-        p.dprops["eps_yy_p"][ip] = strain(1);
-        p.dprops["gamma_xy_p"][ip] = strain(2);
+        strain_state.exx[ip] = eps_xx_p[ip] + Dstrain(0);
+        strain_state.eyy[ip] = eps_yy_p[ip] + Dstrain(1);
+        strain_state.gxy[ip] = gamma_xy_p[ip] + Dstrain(2);
     }
+
+    return strain_state;
 }
 
 // Function to compute internal force increment from particle stresses
 Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     particles_t& p,
+    const ParticleStressState& stress_state,
     const particle_Bmatrices& particle_Bmatrices,
     std::map<std::string, std::vector<double>>& grid_vars,
     const ElasticityDOFMapping& dof_map) {
@@ -768,19 +819,32 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     idx_t num_nodes = p.grid.num_global_nodes();
     auto& f_int_x_g = grid_vars["f_int_x_g"];
     auto& f_int_y_g = grid_vars["f_int_y_g"];
+    const auto& V_p = p.dprops.at("V_p");
+    const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
+    const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
+    const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
     std::fill(f_int_x_g.begin(), f_int_x_g.end(), 0.0);
     std::fill(f_int_y_g.begin(), f_int_y_g.end(), 0.0);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle volume
-        double A_p = p.dprops.at("V_p")[ip]; 
+        double A_p = V_p[ip]; 
 
-        // Read stress from particle properties
-        Eigen::Vector3d sigma_p;
-        sigma_p << p.dprops["sigma_xx_p"][ip],
-                   p.dprops["sigma_yy_p"][ip],
-                   p.dprops["sigma_xy_p"][ip];
+        // Read reference stress (sigma_p) from particle properties
+        Eigen::Vector3d sigma_ip;
+        sigma_ip << sigma_xx_p[ip],
+               sigma_yy_p[ip],
+               sigma_xy_p[ip];
+
+        // Read current stress from returned stress state
+        Eigen::Vector3d stress_state_ip;
+        stress_state_ip << stress_state.sxx[ip],
+                   stress_state.syy[ip],
+                   stress_state.sxy[ip];
+
+        // Stress increment: (sigma_p - sigma_0)
+        Eigen::Vector3d sigma_increment = stress_state_ip - sigma_ip;
 
         // Loop over local particle-node entries (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
@@ -789,8 +853,8 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
             // Get B-matrix for this particle-node combination
             const auto& B_ip = particle_Bmatrices[ip][inode].matrix;
             
-            // Compute force contributions: f = B^T * sigma * A_p
-            Eigen::Vector2d f_node = B_ip.transpose() * sigma_p * A_p;
+            // Compute force contributions: f = B^T * (sigma_p - sigma_0) * A_p
+            Eigen::Vector2d f_node = B_ip.transpose() * sigma_increment * A_p;
             
             // Update grid internal forces
             f_int_x_g[global_node] += f_node(0);
@@ -820,14 +884,14 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
     
 
     // Get weak BC information from particle properties
-    auto isweak_bc_x = p.iprops["weak_bc_x"];
-    auto isweak_bc_y = p.iprops["weak_bc_y"];
+    const auto& isweak_bc_x = p.iprops.at("weak_bc_x");
+    const auto& isweak_bc_y = p.iprops.at("weak_bc_y");
 
-    auto bc_x_val = p.dprops["weak_bc_x_val"];
-    auto bc_y_val = p.dprops["weak_bc_y_val"];
+    const auto& bc_x_val = p.dprops.at("weak_bc_x_val");
+    const auto& bc_y_val = p.dprops.at("weak_bc_y_val");
 
-    auto bc_x_pp = p.dprops["weak_bc_x_penalty_param"];
-    auto bc_y_pp = p.dprops["weak_bc_y_penalty_param"];
+    const auto& bc_x_pp = p.dprops.at("weak_bc_x_penalty_param");
+    const auto& bc_y_pp = p.dprops.at("weak_bc_y_penalty_param");
 
 
     for (idx_t pid = 0; pid < p.num_particles; ++pid) {

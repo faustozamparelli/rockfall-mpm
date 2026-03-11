@@ -1,6 +1,7 @@
 #include "utils.h"
 #include <iomanip>
 #include <numeric>
+#include <sstream>
 
 // Function to export simulation results for visualization
 void export_data(const particles_t& ptcls, 
@@ -236,6 +237,46 @@ void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
 
     file.close();
     std::cout << "Exported load path diagram to " << filename << std::endl;
+}
+
+std::vector<LoadPathPoint> import_load_path_diagram(const std::string& filename) {
+    std::vector<LoadPathPoint> history;
+    std::ifstream file(filename);
+    if (!file.is_open()) {
+        return history;
+    }
+
+    std::string line;
+    std::getline(file, line); // skip header
+
+    while (std::getline(file, line)) {
+        if (line.empty()) {
+            continue;
+        }
+
+        std::stringstream ss(line);
+        std::string token;
+        std::vector<std::string> cols;
+        while (std::getline(ss, token, ',')) {
+            cols.push_back(token);
+        }
+
+        if (cols.size() < 3) {
+            continue;
+        }
+
+        try {
+            LoadPathPoint point;
+            point.step = std::stoi(cols[0]);
+            point.vertical_displacement = std::stod(cols[1]);
+            point.applied_load = std::stod(cols[2]);
+            history.push_back(point);
+        } catch (...) {
+            continue;
+        }
+    }
+
+    return history;
 }
 
 // Template implementation for exporting Eigen dense matrices/vectors to CSV format

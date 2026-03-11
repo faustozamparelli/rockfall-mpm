@@ -31,7 +31,7 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
         solver_name = "SparseLU(fallback)";
         lu_solver.compute(K);
         if (lu_solver.info() != Eigen::Success) {
-            std::cerr << "ERROR: " << prob_name << " matrix decomposition failed for both SimplicialLDLT and SparseLU!" << std::endl;
+            std::cerr << "    ERROR: " << prob_name << " matrix decomposition failed for both SimplicialLDLT and SparseLU!" << std::endl;
             return Eigen::VectorXd::Zero(f.size());
         }
         solution = lu_solver.solve(f);
@@ -44,7 +44,7 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
         : (lu_solver.info() == Eigen::Success);
 
     if (!solve_ok) {
-        std::cerr << "ERROR: " << prob_name << " solve failed!" << std::endl;
+        std::cerr << "    ERROR: " << prob_name << " solve failed!" << std::endl;
         return Eigen::VectorXd::Zero(f.size());
     }
     
@@ -52,7 +52,7 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     const auto t_solve_ms = sec(t2 - t1).count();
     const auto t_total_ms = sec(t2 - t0).count();
 
-    std::cout << prob_name << " linear system solved successfully"
+    std::cout << "      " << prob_name << " linear system solved successfully"
               << " | solver=" << solver_name
               << " | n=" << K.rows()
               << " | nnz=" << K.nonZeros()
