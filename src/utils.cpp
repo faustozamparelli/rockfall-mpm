@@ -4,8 +4,6 @@
 #include <sstream>
 #include <cstdint>
 #include <cstring>
-#include <zlib.h>
-#include <cctype>
 
 namespace {
 
@@ -63,80 +61,6 @@ std::string vtk_binary_payload(const std::vector<T>& values) {
     return base64_encode(reinterpret_cast<const unsigned char*>(raw.data()), raw.size());
 }
 
-template <typename T>
-std::string vtk_binary_payload_compressed(const std::vector<T>& values) {
-    const uint32_t byte_count = static_cast<uint32_t>(values.size() * sizeof(T));
-    if (byte_count == 0) {
-        return vtk_binary_payload(values);
-    }
-
-    const uint32_t block_size = 32768;
-    const uint32_t num_blocks = (byte_count + block_size - 1) / block_size;
-    const uint32_t last_block_size = byte_count - block_size * (num_blocks - 1);
-
-    const unsigned char* src = reinterpret_cast<const unsigned char*>(values.data());
-    std::vector<uint32_t> compressed_sizes;
-    compressed_sizes.reserve(num_blocks);
-
-    std::string compressed_data;
-    compressed_data.reserve(byte_count);
-
-    size_t offset = 0;
-    for (uint32_t block = 0; block < num_blocks; ++block) {
-        const uint32_t current_block_size = (block + 1 < num_blocks) ? block_size : last_block_size;
-        uLongf dst_bound = compressBound(current_block_size);
-        std::vector<unsigned char> compressed_block(dst_bound);
-
-        const int z_status = compress2(compressed_block.data(),
-                                       &dst_bound,
-                                       src + offset,
-                                       current_block_size,
-                                       Z_BEST_SPEED);
-        if (z_status != Z_OK) {
-            return vtk_binary_payload(values);
-        }
-
-        compressed_sizes.push_back(static_cast<uint32_t>(dst_bound));
-        compressed_data.append(reinterpret_cast<const char*>(compressed_block.data()), dst_bound);
-        offset += current_block_size;
-    }
-
-    std::string raw;
-    raw.resize((3 + num_blocks) * sizeof(uint32_t));
-
-    size_t pos = 0;
-    std::memcpy(raw.data() + pos, &num_blocks, sizeof(uint32_t));
-    pos += sizeof(uint32_t);
-    std::memcpy(raw.data() + pos, &block_size, sizeof(uint32_t));
-    pos += sizeof(uint32_t);
-    std::memcpy(raw.data() + pos, &last_block_size, sizeof(uint32_t));
-    pos += sizeof(uint32_t);
-    for (uint32_t s : compressed_sizes) {
-        std::memcpy(raw.data() + pos, &s, sizeof(uint32_t));
-        pos += sizeof(uint32_t);
-    }
-
-    raw += compressed_data;
-    return base64_encode(reinterpret_cast<const unsigned char*>(raw.data()), raw.size());
-}
-
-std::string normalize_vtp_binary_mode(std::string mode) {
-    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-
-    for (char& c : mode) {
-        if (std::isspace(static_cast<unsigned char>(c)) || c == '-') {
-            c = '_';
-        }
-    }
-
-    if (mode == "binarycompressed") {
-        return "binary_compressed";
-    }
-    return mode;
-}
-
 }
 
 // Function to export simulation results for visualization
@@ -146,8 +70,7 @@ void export_data(const particles_t& ptcls,
                 int time, 
                 const std::string& label,
                 const std::vector<std::string>& particle_fields,
-                const std::string& particle_export_format,
-                const std::string& vtp_binary_mode) {
+                const std::string& particle_export_format) {
     
     std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
     
@@ -187,16 +110,6 @@ void export_data(const particles_t& ptcls,
         }
     }
 
-    const std::string normalized_vtp_mode = normalize_vtp_binary_mode(vtp_binary_mode);
-    const bool compress_vtp_binary = (normalized_vtp_mode == "binary_compressed");
-
-    if (particle_export_format == "vtp" &&
-        normalized_vtp_mode != "binary" &&
-        normalized_vtp_mode != "binary_compressed") {
-        std::cerr << "Warning: unknown vtp_binary_mode='" << vtp_binary_mode
-                  << "'. Falling back to 'binary'." << std::endl;
-    }
-
     auto particle_value = [&](const std::string& field, idx_t ip) -> double {
         if (field == "x") {
             return ptcls.x[ip];
@@ -223,11 +136,7 @@ void export_data(const particles_t& ptcls,
         std::ofstream outfile(filename);
 
         outfile << "<?xml version=\"1.0\"?>\n";
-        outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\"";
-        if (compress_vtp_binary) {
-            outfile << " compressor=\"vtkZLibDataCompressor\"";
-        }
-        outfile << ">\n";
+        outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n";
         outfile << "  <PolyData>\n";
         outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
                 << "\" NumberOfVerts=\"" << ptcls.num_particles
@@ -240,8 +149,7 @@ void export_data(const particles_t& ptcls,
                 values[ip] = particle_value(field, ip);
             }
             outfile << "        <DataArray type=\"Float64\" Name=\"" << field << "\" format=\"binary\">"
-                    << (compress_vtp_binary ? vtk_binary_payload_compressed(values)
-                                            : vtk_binary_payload(values))
+                    << vtk_binary_payload(values)
                     << "</DataArray>\n";
         }
         outfile << "      </PointData>\n";
@@ -255,8 +163,7 @@ void export_data(const particles_t& ptcls,
             points.push_back(0.0);
         }
         outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">"
-            << (compress_vtp_binary ? vtk_binary_payload_compressed(points)
-                        : vtk_binary_payload(points))
+                << vtk_binary_payload(points)
                 << "</DataArray>\n";
         outfile << "      </Points>\n";
 
@@ -266,8 +173,7 @@ void export_data(const particles_t& ptcls,
             connectivity[ip] = static_cast<int64_t>(ip);
         }
         outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">"
-                << (compress_vtp_binary ? vtk_binary_payload_compressed(connectivity)
-                                        : vtk_binary_payload(connectivity))
+                << vtk_binary_payload(connectivity)
                 << "</DataArray>\n";
 
         std::vector<int64_t> offsets(ptcls.num_particles, 0);
@@ -275,8 +181,7 @@ void export_data(const particles_t& ptcls,
             offsets[ip] = static_cast<int64_t>(ip + 1);
         }
         outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">"
-                << (compress_vtp_binary ? vtk_binary_payload_compressed(offsets)
-                                        : vtk_binary_payload(offsets))
+                << vtk_binary_payload(offsets)
                 << "</DataArray>\n";
         outfile << "      </Verts>\n";
 

@@ -26,7 +26,6 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_csv_debug_output = false;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
-    std::string vtp_binary_mode = "binary_compressed"; // "binary" or "binary_compressed"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
                                 "sigma_xx_p", "sigma_yy_p", "sigma_xy_p",
@@ -131,7 +130,7 @@ int main(int argc, char** argv) {
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
     // 1e) Export initial conditions to paraview (time = start_step)
-    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.vtp_binary_mode);
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
 
     //  1f) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
@@ -375,7 +374,7 @@ int main(int argc, char** argv) {
         double t_io_export_s = 0.0;
         if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
             const auto t_io_export_start = clock::now();
-            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.vtp_binary_mode);
+            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }

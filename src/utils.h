@@ -25,8 +25,7 @@ void export_data(const particles_t& ptcls,
                 int time, 
                 const std::string& label = "",
                 const std::vector<std::string>& particle_fields = {},
-                const std::string& particle_export_format = "csv",
-                const std::string& vtp_binary_mode = "binary");
+                const std::string& particle_export_format = "csv");
 
 // Stepper class for updating particle positions
 class stepper {
