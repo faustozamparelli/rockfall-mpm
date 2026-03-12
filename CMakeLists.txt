@@ -16,6 +16,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 
 # --- Add Eigen library ---
 add_subdirectory(external/eigen)
+find_package(ZLIB REQUIRED)
 
 # --- Include directories ---
 include_directories(
@@ -62,3 +63,4 @@ add_executable(${PROJECT_NAME} ${MAIN_FILE} ${SOLVER_SOURCES} ${LIB_SOURCES})
 
 # --- Link Eigen library ---
 target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
+target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)

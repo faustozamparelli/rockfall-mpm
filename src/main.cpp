@@ -26,6 +26,7 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_csv_debug_output = false;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
+    std::string vtp_binary_mode = "binary_compressed"; // "binary" or "binary_compressed"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
                                 "sigma_xx_p", "sigma_yy_p", "sigma_xy_p",
@@ -36,9 +37,10 @@ struct UserSettings {
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 100;
+    int n_time_it = 10000;
     int n_ext_it = 1;
     int n_int_it = 100;
+    int export_every_steps = 1;
 
     double tol_ph = 1e-8;
     double tol_el = 1e-5;
@@ -93,6 +95,9 @@ int main(int argc, char** argv) {
     if (argc > 3) {
         settings.start_step = std::stoi(argv[3]);
     }
+    if (argc > 4) {
+        settings.export_every_steps = std::max(1, std::stoi(argv[4]));
+    }
 
     auto last_slash = settings.data_file.find_last_of("/");
     if (last_slash != std::string::npos) {
@@ -101,7 +106,8 @@ int main(int argc, char** argv) {
 
     std::cout << "Input file: " << settings.data_file << "\n"
               << "Steps this run: " << settings.n_time_it << "\n"
-              << "Start step index: " << settings.start_step << "\n";
+              << "Start step index: " << settings.start_step << "\n"
+              << "Export visualization every: " << settings.export_every_steps << " step(s)\n";
 
     
     /*=================================================
@@ -125,7 +131,7 @@ int main(int argc, char** argv) {
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
     // 1e) Export initial conditions to paraview (time = start_step)
-    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.vtp_binary_mode);
 
     //  1f) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
@@ -365,11 +371,14 @@ int main(int argc, char** argv) {
             step(p);
         }
       
-        // Export simulation results for visualization
-        const auto t_io_export_start = clock::now();
-        export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
-        const auto t_io_export_end = clock::now();
-        const double t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
+        // Export simulation results for visualization at selected cadence
+        double t_io_export_s = 0.0;
+        if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
+            const auto t_io_export_start = clock::now();
+            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.vtp_binary_mode);
+            const auto t_io_export_end = clock::now();
+            t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
+        }
 
 
         const auto t_io_restart_step_start = clock::now();
