@@ -7,31 +7,65 @@
 LinearSolver::LinearSolver() {
 }
 
+void LinearSolver::set_strategy(Strategy strategy) {
+    strategy_ = strategy;
+}
+
 Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
      const Eigen::VectorXd& f,
     const std::string& prob_name) {
+    Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt_solver;
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt_solver;
     Eigen::SparseLU<Eigen::SparseMatrix<double>> lu_solver;
-    std::string solver_name = "SimplicialLDLT";
+    std::string solver_name;
 
     using clock = std::chrono::steady_clock;
     using sec = std::chrono::duration<double>;
 
     const auto t0 = clock::now();
-    
-    // Compute LDLT decomposition first
-    ldlt_solver.compute(K);
-    const auto t1 = clock::now();
 
     Eigen::VectorXd solution;
-    if (ldlt_solver.info() == Eigen::Success) {
-        solution = ldlt_solver.solve(f);
+    bool factor_ok = false;
+
+    if (strategy_ == Strategy::LLT_FIRST) {
+        llt_solver.compute(K);
+        if (llt_solver.info() == Eigen::Success) {
+            solver_name = "SimplicialLLT";
+            factor_ok = true;
+        } else {
+            ldlt_solver.compute(K);
+            if (ldlt_solver.info() == Eigen::Success) {
+                solver_name = "SimplicialLDLT(fallback)";
+                factor_ok = true;
+            }
+        }
     } else {
-        // Fallback to SparseLU if LDLT decomposition fails
+        ldlt_solver.compute(K);
+        if (ldlt_solver.info() == Eigen::Success) {
+            solver_name = "SimplicialLDLT";
+            factor_ok = true;
+        } else {
+            llt_solver.compute(K);
+            if (llt_solver.info() == Eigen::Success) {
+                solver_name = "SimplicialLLT(fallback)";
+                factor_ok = true;
+            }
+        }
+    }
+
+    const auto t1 = clock::now();
+
+    if (factor_ok) {
+        if (solver_name.find("LLT") != std::string::npos) {
+            solution = llt_solver.solve(f);
+        } else {
+            solution = ldlt_solver.solve(f);
+        }
+    } else {
         solver_name = "SparseLU(fallback)";
         lu_solver.compute(K);
         if (lu_solver.info() != Eigen::Success) {
-            std::cerr << "    ERROR: " << prob_name << " matrix decomposition failed for both SimplicialLDLT and SparseLU!" << std::endl;
+            std::cerr << "    ERROR: " << prob_name << " matrix decomposition failed for LLT, LDLT, and SparseLU!" << std::endl;
             return Eigen::VectorXd::Zero(f.size());
         }
         solution = lu_solver.solve(f);
@@ -39,9 +73,13 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
 
     const auto t2 = clock::now();
 
-    const bool solve_ok = (solver_name == "SimplicialLDLT")
-        ? (ldlt_solver.info() == Eigen::Success)
-        : (lu_solver.info() == Eigen::Success);
+    const bool used_llt = (solver_name.find("LLT") != std::string::npos);
+    const bool used_ldlt = (solver_name.find("LDLT") != std::string::npos);
+    const bool solve_ok = used_llt
+        ? (llt_solver.info() == Eigen::Success)
+        : (used_ldlt
+            ? (ldlt_solver.info() == Eigen::Success)
+            : (lu_solver.info() == Eigen::Success));
 
     if (!solve_ok) {
         std::cerr << "    ERROR: " << prob_name << " solve failed!" << std::endl;

@@ -225,6 +225,169 @@ void export_data(const particles_t& ptcls,
     std::cout << "Exported grid data to " << grid_filename << std::endl;
 }
 
+void export_boundary_vtp(const particles_t& ptcls,
+                         const std::vector<BoundaryEdge>& boundary_edges,
+                         const std::string& dataDir,
+                         int time,
+                         const std::string& label) {
+    const std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
+    const std::string filename = dataDir + "boundary_" + time_label + ".vtp";
+
+    std::ofstream outfile(filename);
+    if (!outfile.is_open()) {
+        std::cerr << "Warning: could not open boundary output file " << filename << std::endl;
+        return;
+    }
+
+    outfile << "<?xml version=\"1.0\"?>\n";
+    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n";
+    outfile << "  <PolyData>\n";
+    outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
+            << "\" NumberOfVerts=\"0\" NumberOfLines=\"" << boundary_edges.size()
+            << "\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
+
+    outfile << "      <PointData/>\n";
+    outfile << "      <CellData>\n";
+
+    std::vector<double> lengths;
+    lengths.reserve(boundary_edges.size());
+    for (const auto& edge : boundary_edges) {
+        lengths.push_back(edge.length);
+    }
+    outfile << "        <DataArray type=\"Float64\" Name=\"length\" format=\"binary\">"
+            << vtk_binary_payload(lengths)
+            << "</DataArray>\n";
+
+    std::vector<double> normals;
+    normals.reserve(boundary_edges.size() * 3);
+    for (const auto& edge : boundary_edges) {
+        normals.push_back(edge.nx);
+        normals.push_back(edge.ny);
+        normals.push_back(0.0);
+    }
+    outfile << "        <DataArray type=\"Float64\" Name=\"normal\" NumberOfComponents=\"3\" format=\"binary\">"
+            << vtk_binary_payload(normals)
+            << "</DataArray>\n";
+    outfile << "      </CellData>\n";
+
+    outfile << "      <Points>\n";
+    std::vector<double> points;
+    points.reserve(ptcls.num_particles * 3);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        points.push_back(ptcls.x[ip]);
+        points.push_back(ptcls.y[ip]);
+        points.push_back(0.0);
+    }
+    outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">"
+            << vtk_binary_payload(points)
+            << "</DataArray>\n";
+    outfile << "      </Points>\n";
+
+    outfile << "      <Lines>\n";
+    std::vector<int64_t> connectivity;
+    connectivity.reserve(boundary_edges.size() * 2);
+    for (const auto& edge : boundary_edges) {
+        connectivity.push_back(static_cast<int64_t>(edge.id0));
+        connectivity.push_back(static_cast<int64_t>(edge.id1));
+    }
+    outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">"
+            << vtk_binary_payload(connectivity)
+            << "</DataArray>\n";
+
+    std::vector<int64_t> offsets;
+    offsets.reserve(boundary_edges.size());
+    for (std::size_t e = 0; e < boundary_edges.size(); ++e) {
+        offsets.push_back(static_cast<int64_t>(2 * (e + 1)));
+    }
+    outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">"
+            << vtk_binary_payload(offsets)
+            << "</DataArray>\n";
+    outfile << "      </Lines>\n";
+
+    outfile << "    </Piece>\n";
+    outfile << "  </PolyData>\n";
+    outfile << "</VTKFile>\n";
+
+    outfile.close();
+    std::cout << "Exported boundary data to " << filename << std::endl;
+}
+
+void export_alpha_triangulation_vtp(const particles_t& ptcls,
+                                    const std::vector<AlphaTriangulationEdge>& triangulation_edges,
+                                    const std::string& dataDir,
+                                    int time,
+                                    const std::string& label) {
+    const std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
+    const std::string filename = dataDir + "triangulation_" + time_label + ".vtp";
+
+    std::ofstream outfile(filename);
+    if (!outfile.is_open()) {
+        std::cerr << "Warning: could not open triangulation output file " << filename << std::endl;
+        return;
+    }
+
+    outfile << "<?xml version=\"1.0\"?>\n";
+    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n";
+    outfile << "  <PolyData>\n";
+    outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
+            << "\" NumberOfVerts=\"0\" NumberOfLines=\"" << triangulation_edges.size()
+            << "\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
+
+    outfile << "      <PointData/>\n";
+    outfile << "      <CellData>\n";
+
+    std::vector<int32_t> alpha_class;
+    alpha_class.reserve(triangulation_edges.size());
+    for (const auto& edge : triangulation_edges) {
+        alpha_class.push_back(static_cast<int32_t>(edge.alpha_class));
+    }
+    outfile << "        <DataArray type=\"Int32\" Name=\"alpha_class\" format=\"binary\">"
+            << vtk_binary_payload(alpha_class)
+            << "</DataArray>\n";
+    outfile << "      </CellData>\n";
+
+    outfile << "      <Points>\n";
+    std::vector<double> points;
+    points.reserve(ptcls.num_particles * 3);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        points.push_back(ptcls.x[ip]);
+        points.push_back(ptcls.y[ip]);
+        points.push_back(0.0);
+    }
+    outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">"
+            << vtk_binary_payload(points)
+            << "</DataArray>\n";
+    outfile << "      </Points>\n";
+
+    outfile << "      <Lines>\n";
+    std::vector<int64_t> connectivity;
+    connectivity.reserve(triangulation_edges.size() * 2);
+    for (const auto& edge : triangulation_edges) {
+        connectivity.push_back(static_cast<int64_t>(edge.id0));
+        connectivity.push_back(static_cast<int64_t>(edge.id1));
+    }
+    outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">"
+            << vtk_binary_payload(connectivity)
+            << "</DataArray>\n";
+
+    std::vector<int64_t> offsets;
+    offsets.reserve(triangulation_edges.size());
+    for (std::size_t i = 0; i < triangulation_edges.size(); ++i) {
+        offsets.push_back(static_cast<int64_t>(2 * (i + 1)));
+    }
+    outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">"
+            << vtk_binary_payload(offsets)
+            << "</DataArray>\n";
+    outfile << "      </Lines>\n";
+
+    outfile << "    </Piece>\n";
+    outfile << "  </PolyData>\n";
+    outfile << "</VTKFile>\n";
+    outfile.close();
+
+    std::cout << "Exported triangulation data to " << filename << std::endl;
+}
+
 // Stepper class implementation
 stepper::stepper(std::vector<double> &x_, std::vector<double> &y_,
                  std::vector<double> &ux_, std::vector<double> &uy_)

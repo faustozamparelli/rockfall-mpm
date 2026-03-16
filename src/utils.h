@@ -7,6 +7,7 @@
 #include <string>
 #include <map>
 #include <particles.h>
+#include "BoundaryTracker.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
@@ -26,6 +27,20 @@ void export_data(const particles_t& ptcls,
                 const std::string& label = "",
                 const std::vector<std::string>& particle_fields = {},
                 const std::string& particle_export_format = "csv");
+
+// Export boundary edges (line cells) with edge length and normal for ParaView
+void export_boundary_vtp(const particles_t& ptcls,
+                         const std::vector<BoundaryEdge>& boundary_edges,
+                         const std::string& dataDir,
+                         int time,
+                         const std::string& label = "time");
+
+// Export alpha triangulation edges with class labels for ParaView debugging
+void export_alpha_triangulation_vtp(const particles_t& ptcls,
+                                    const std::vector<AlphaTriangulationEdge>& triangulation_edges,
+                                    const std::string& dataDir,
+                                    int time,
+                                    const std::string& label = "time");
 
 // Stepper class for updating particle positions
 class stepper {

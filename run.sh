@@ -22,14 +22,14 @@ Arguments:
     DATA_FILE   Optional explicit input JSON file override
 
 Automatic input file selection:
-    START_STEP = 0  -> data/kakouris_1/DATA.json
-    START_STEP > 0  -> data/kakouris_1/DATA_restart_step_<START_STEP>.json
+    If DATA_FILE is not provided, the executable default in src/main.cpp is used
+    (settings.data_dir + "DATA.json").
 
 Examples:
     ./run.sh
     ./run.sh 10 0
     ./run.sh 100 100
-    ./run.sh 100 100 data/kakouris_1/DATA_restart_latest.json
+    ./run.sh 100 100 data/Test00_square_gravity_and_compression/DATA_restart_latest.json
 EOF
 }
 
@@ -41,9 +41,6 @@ fi
 is_integer() {
     [[ "$1" =~ ^[0-9]+$ ]]
 }
-
-DEFAULT_DIR="data/kakouris_1"
-DEFAULT_DATA_FILE="${DEFAULT_DIR}/DATA.json"
 
 N_STEPS="100"
 START_STEP="0"
@@ -104,15 +101,7 @@ if [[ -n "${ARG4}" ]]; then
     fi
 fi
 
-if [[ -z "${DATA_FILE}" ]]; then
-    if [[ "${START_STEP}" == "0" ]]; then
-        DATA_FILE="${DEFAULT_DATA_FILE}"
-    else
-        DATA_FILE="${DEFAULT_DIR}/DATA_restart_step_${START_STEP}.json"
-    fi
-fi
-
-if [[ "${DATA_FILE}" != /* ]]; then
+if [[ -n "${DATA_FILE}" && "${DATA_FILE}" != /* ]]; then
     CANDIDATE_FROM_ROOT="${SCRIPT_DIR}/${DATA_FILE}"
     CANDIDATE_FROM_BUILD="${SCRIPT_DIR}/build/${DATA_FILE}"
 
@@ -140,16 +129,17 @@ if ! is_integer "${EXPORT_EVERY}" || [[ "${EXPORT_EVERY}" -lt 1 ]]; then
     exit 1
 fi
 
-if [[ ! -f "${DATA_FILE}" ]]; then
+if [[ -n "${DATA_FILE}" && ! -f "${DATA_FILE}" ]]; then
     echo "Error: input file not found: ${DATA_FILE}"
-    if [[ "${START_STEP}" != "0" ]]; then
-        echo "Expected restart file for START_STEP=${START_STEP}: ${SCRIPT_DIR}/${DEFAULT_DIR}/DATA_restart_step_${START_STEP}.json"
-    fi
     exit 1
 fi
 
 echo "Building and running TWINFALL..."
-echo "Input file: ${DATA_FILE}"
+if [[ -n "${DATA_FILE}" ]]; then
+    echo "Input file: ${DATA_FILE}"
+else
+    echo "Input file: <from src/main.cpp defaults>"
+fi
 echo "Steps this run: ${N_STEPS}"
 echo "Start step index: ${START_STEP}"
 echo "Export visualization every: ${EXPORT_EVERY} step(s)"
@@ -173,4 +163,8 @@ echo "Building (incremental)..."
 cmake --build .
 
 echo "Build successful! Running TWINFALL..."
-./TWINFALL "${DATA_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
+if [[ -n "${DATA_FILE}" ]]; then
+    ./TWINFALL "${DATA_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
+else
+    ./TWINFALL "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
+fi

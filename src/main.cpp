@@ -4,6 +4,7 @@
 #include <string>
 #include <map>
 #include <algorithm>
+#include <cctype>
 #include <iomanip>  // Added for std::setw
 #include <chrono>
 #include <filesystem>
@@ -16,15 +17,17 @@
 #include "ElasticityAssembler.h"
 #include "LinearSolver.h"
 #include "PhaseFieldAssembler.h"
+#include "BoundaryTracker.h"
 #include "utils.h"
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = true;
+    bool is_phase_field = false;
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_csv_debug_output = false;
+    bool prefer_llt_solver = true;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
@@ -33,13 +36,14 @@ struct UserSettings {
                                 "f_ext_penalty_x_p", "f_ext_penalty_y_p",
                                 "f_int_penalty_x_p", "f_int_penalty_y_p"};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
     int n_ext_it = 1;
     int n_int_it = 100;
     int export_every_steps = 1;
+    double boundary_alpha = 10;
 
     double tol_ph = 1e-8;
     double tol_el = 1e-5;
@@ -84,18 +88,30 @@ int main(int argc, char** argv) {
                 USER SETTINGS
     ====================================*/
     UserSettings settings;
+    BoundaryTracker boundary_tracker;
 
+    auto is_nonnegative_integer = [](const std::string& value) {
+        return !value.empty() && std::all_of(value.begin(), value.end(),
+                                              [](unsigned char c) { return std::isdigit(c) != 0; });
+    };
+
+    int arg_index = 1;
     if (argc > 1) {
-        settings.data_file = argv[1];
+        const std::string first_arg = argv[1];
+        if (!is_nonnegative_integer(first_arg)) {
+            settings.data_file = first_arg;
+            arg_index = 2;
+        }
     }
-    if (argc > 2) {
-        settings.n_time_it = std::stoi(argv[2]);
+
+    if (argc > arg_index) {
+        settings.n_time_it = std::stoi(argv[arg_index]);
     }
-    if (argc > 3) {
-        settings.start_step = std::stoi(argv[3]);
+    if (argc > arg_index + 1) {
+        settings.start_step = std::stoi(argv[arg_index + 1]);
     }
-    if (argc > 4) {
-        settings.export_every_steps = std::max(1, std::stoi(argv[4]));
+    if (argc > arg_index + 2) {
+        settings.export_every_steps = std::max(1, std::stoi(argv[arg_index + 2]));
     }
 
     auto last_slash = settings.data_file.find_last_of("/");
@@ -136,6 +152,9 @@ int main(int argc, char** argv) {
     ElasticityAssembler EL_assembler;
     PhaseFieldAssembler PF_assembler;
     LinearSolver linear_solver;
+    linear_solver.set_strategy(settings.prefer_llt_solver
+                                   ? LinearSolver::Strategy::LLT_FIRST
+                                   : LinearSolver::Strategy::LDLT_FIRST);
 
     Eigen::VectorXd f_ext;
     std::vector<LoadPathPoint> load_path_history =
@@ -369,11 +388,17 @@ int main(int argc, char** argv) {
         for (size_t p = 0; p < ptcls.num_particles; ++p) {
             step(p);
         }
+
+        const auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+        std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
       
         // Export simulation results for visualization at selected cadence
         double t_io_export_s = 0.0;
         if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
             const auto t_io_export_start = clock::now();
+            const auto triangulation_edges = boundary_tracker.extract_alpha_triangulation_edges(ptcls, settings.boundary_alpha);
+            export_alpha_triangulation_vtp(ptcls, triangulation_edges, settings.data_dir, current_step, "time");
+            export_boundary_vtp(ptcls, boundary_edges, settings.data_dir, current_step, "time");
             export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();

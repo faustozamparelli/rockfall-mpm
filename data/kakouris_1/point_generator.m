@@ -25,7 +25,12 @@ BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
 BOUNDARY_W = struct('set_top_y',true, 'value_top_y', 1e-6,...
-   'fix_bottom_x',true, 'fix_bottom_y',true, 'penalty_parameter', 1e7);
+    'fix_bottom_x',true, 'fix_bottom_y',true, ...
+    'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
+    'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
+    'set_notch_upper_y', false, 'value_notch_upper_y', 0.0, ...
+    'set_notch_lower_y', false, 'value_notch_lower_y', 0.0, ...
+    'penalty_parameter', 1e7);
 
 NOTCH = struct('enabled', true, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
 
@@ -126,6 +131,7 @@ strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 weak_bc_x = int64(zeros(NP,1));
 weak_bc_y = int64(zeros(NP,1));
 
+weak_bc_x_val=zeros(NP,2);
 weak_bc_y_val=zeros(NP,2);
 
 
@@ -145,6 +151,50 @@ if BOUNDARY_W.fix_bottom_y
     weak_bc_y(mat_points(:,2)==min(mat_points(:,2)))=int64(1);
     weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),1)=0;
     weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+end
+
+% Optional weak BCs on notch (fracture) walls
+if NOTCH.enabled
+    tol = 1e-12;
+    x_center = DOMAIN.min_x + 0.5 * DOMAIN.sizex;
+
+    on_notch_span = mat_points(:,1) <= (x_center + tol);
+    below_notch = on_notch_span & (mat_points(:,2) < (NOTCH.y_location - tol));
+    above_notch = on_notch_span & (mat_points(:,2) > (NOTCH.y_location + tol));
+
+    if any(below_notch) && any(above_notch)
+        y_lower_wall = max(mat_points(below_notch,2));
+        y_upper_wall = min(mat_points(above_notch,2));
+
+        wall_tol = 1e-10;
+        on_lower_wall = below_notch & (abs(mat_points(:,2) - y_lower_wall) < wall_tol);
+        on_upper_wall = above_notch & (abs(mat_points(:,2) - y_upper_wall) < wall_tol);
+
+        if BOUNDARY_W.set_notch_upper_x
+            weak_bc_x(on_upper_wall) = int64(1);
+            weak_bc_x_val(on_upper_wall,1) = BOUNDARY_W.value_notch_upper_x;
+            weak_bc_x_val(on_upper_wall,2) = BOUNDARY_W.penalty_parameter;
+        end
+        if BOUNDARY_W.set_notch_lower_x
+            weak_bc_x(on_lower_wall) = int64(1);
+            weak_bc_x_val(on_lower_wall,1) = BOUNDARY_W.value_notch_lower_x;
+            weak_bc_x_val(on_lower_wall,2) = BOUNDARY_W.penalty_parameter;
+        end
+
+        if BOUNDARY_W.set_notch_upper_y
+            weak_bc_y(on_upper_wall) = int64(1);
+            weak_bc_y_val(on_upper_wall,1) = BOUNDARY_W.value_notch_upper_y;
+            weak_bc_y_val(on_upper_wall,2) = BOUNDARY_W.penalty_parameter;
+        end
+        if BOUNDARY_W.set_notch_lower_y
+            weak_bc_y(on_lower_wall) = int64(1);
+            weak_bc_y_val(on_lower_wall,1) = BOUNDARY_W.value_notch_lower_y;
+            weak_bc_y_val(on_lower_wall,2) = BOUNDARY_W.penalty_parameter;
+        end
+
+        %fprintf(['Notch-wall weak BCs: upper=%d particles, lower=%d particles, penalty=%.3e\n'], ...
+                %sum(on_upper_wall), sum(on_lower_wall), BOUNDARY_W.penalty_parameter);
+    end
 end
 
 
@@ -186,8 +236,8 @@ DATA = struct(...
         "f_ext_penalty_y_p",zeros(NP,1), ...
          "f_int_penalty_x_p",zeros(NP,1), ...
         "f_int_penalty_y_p",zeros(NP,1), ...
-         "weak_bc_x_val", zeros(NP,1),...
-         "weak_bc_x_penalty_param",zeros(NP,1),...
+         "weak_bc_x_val", weak_bc_x_val(:,1),...
+         "weak_bc_x_penalty_param",weak_bc_x_val(:,2),...
         "weak_bc_y_val", weak_bc_y_val(:,1),...
         "weak_bc_y_penalty_param",weak_bc_y_val(:,2)...
     ), ...
