@@ -145,6 +145,11 @@ public:
     std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(
         particles_t& p,
         Eigen::VectorXd& displacement,
+        const ElasticityDOFMapping& dof_map);
+
+    std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(
+        particles_t& p,
+        Eigen::VectorXd& displacement,
         const ElasticityDOFMapping& dof_map,
         const std::vector<std::array<double, 2>>& boundary_normals_per_particle);
 

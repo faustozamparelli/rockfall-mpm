@@ -872,6 +872,17 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
 std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
     particles_t& p,
     Eigen::VectorXd& displacement,
+    const ElasticityDOFMapping& dof_map) {
+
+    const std::vector<std::array<double, 2>> no_boundary_normals;
+    return assemble_penalty_terms(p, displacement, dof_map, no_boundary_normals);
+}
+
+
+//Assemble penalty terms for Dirichlet conditions
+std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
+    particles_t& p,
+    Eigen::VectorXd& displacement,
     const ElasticityDOFMapping& dof_map,
     const std::vector<std::array<double, 2>>& boundary_normals_per_particle) {
 
@@ -896,18 +907,6 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
     const auto& bc_y_pp = p.dprops.at("weak_bc_y_penalty_param");
 
     const bool has_last_input = !boundary_normals_per_particle.empty();
-    static bool printed_penalty_entry_debug = false;
-    if (!printed_penalty_entry_debug) {
-        if (!boundary_normals_per_particle.empty()) {
-            std::cout << "[PenaltyEntry@assembler] normals_ptr=" << boundary_normals_per_particle.data()
-                      << ", size=" << boundary_normals_per_particle.size()
-                      << ", n0=(" << boundary_normals_per_particle[0][0]
-                      << ", " << boundary_normals_per_particle[0][1] << ")\n";
-        } else {
-            std::cout << "[PenaltyEntry@assembler] normals vector is empty\n";
-        }
-        printed_penalty_entry_debug = true;
-    }
     
     for (idx_t pid = 0; pid < p.num_particles; ++pid) {
         if (isweak_bc_x[pid] == 0 && isweak_bc_y[pid] == 0) {
@@ -921,14 +920,20 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
         double x_p = p.x[pid];
         double y_p = p.y[pid];
 
+        double bc_x_val_p, bc_y_val_p;
+
         if (has_last_input) {
             // get boundary normal for this particle
             double nx_p = boundary_normals_per_particle[pid][0];
             double ny_p = boundary_normals_per_particle[pid][1];
 
             // compose the two weak bcvals and reorient according to the boundary normal, if provided
-            double bc_x_val_reoriented = bc_x_val[pid] * nx_p + bc_y_val[pid] * ny_p;
-            double bc_y_val_reoriented = -bc_x_val[pid] * ny_p + bc_y_val[pid] * nx_p;
+            bc_x_val_p = bc_x_val[pid] * nx_p + bc_y_val[pid] * ny_p;
+            bc_y_val_p = -bc_x_val[pid] * ny_p + bc_y_val[pid] * nx_p;
+        } else {
+            // otherwise use the provided weak bcvals directly
+            bc_x_val_p = bc_x_val[pid];
+            bc_y_val_p = bc_y_val[pid];
         }
 
         double penalty_x = bc_x_pp[pid];
@@ -975,7 +980,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                 }
 
                 for (size_t i = 0; i < vals_x.size(); ++i) {
-                    f_ext_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * bc_x_val[pid];
+                    f_ext_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * bc_x_val_p;
                     f_int_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * dot_u_x;
                     for (size_t j = 0; j < vals_x.size(); ++j) {
                         double val = penalty_x * vals_x[i] * vals_x[j];
@@ -994,7 +999,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                 }
 
                 for (size_t i = 0; i < vals_y.size(); ++i) {
-                    f_ext_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * bc_y_val[pid];
+                    f_ext_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * bc_y_val_p;
                     f_int_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * dot_u_y;
                     for (size_t j = 0; j < vals_y.size(); ++j) {
                         double val = penalty_y * vals_y[i] * vals_y[j];

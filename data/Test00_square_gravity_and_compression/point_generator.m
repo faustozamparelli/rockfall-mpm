@@ -39,7 +39,7 @@ BOUNDARY_W = struct(...
     'fix_inner_walls_x', true, ...
     'fix_inner_walls_y', true, ...
     'value_left_inner_wall_x', -1e-2, ...
-    'value_right_inner_wall_x', 1e-2, ...
+    'value_right_inner_wall_x', -1e-2, ...
     'value_inner_walls_y', 0.0, ...
     'penalty_parameter', 1e7);
 
@@ -226,11 +226,47 @@ if TOWER_SEPARATION.enabled && BOUNDARY_W.enable_inner_walls
     y_bottom = DOMAIN.max_y - TOWER_SEPARATION.aperture_height;
 
     tol = 1e-10;
-    half_band = 0.5 * hx + tol;
 
     in_fracture_height = (mat_points(:,2) >= (y_bottom - tol)) & (mat_points(:,2) <= (y_top + tol));
-    on_left_inner_wall  = in_fracture_height & (mat_points(:,1) < x_back)  & ((x_back  - mat_points(:,1)) <= half_band);
-    on_right_inner_wall = in_fracture_height & (mat_points(:,1) > x_front) & ((mat_points(:,1) - x_front) <= half_band);
+
+    left_candidates = in_fracture_height & (mat_points(:,1) < x_back);
+    right_candidates = in_fracture_height & (mat_points(:,1) > x_front);
+
+    on_left_inner_wall = false(NP,1);
+    if any(left_candidates)
+        left_dist = x_back - mat_points(left_candidates,1);
+        min_left_dist = min(left_dist);
+        left_selector = left_candidates & ((x_back - mat_points(:,1)) <= (min_left_dist + tol));
+        on_left_inner_wall(left_selector) = true;
+    end
+
+    on_right_inner_wall = false(NP,1);
+    if any(right_candidates)
+        right_dist = mat_points(right_candidates,1) - x_front;
+        min_right_dist = min(right_dist);
+        right_selector = right_candidates & ((mat_points(:,1) - x_front) <= (min_right_dist + tol));
+        on_right_inner_wall(right_selector) = true;
+    end
+
+    % Exclude top and bottom particles on each wall from weak BC assignment
+    if any(on_left_inner_wall)
+        left_y = mat_points(on_left_inner_wall,2);
+        left_y_min = min(left_y);
+        left_y_max = max(left_y);
+        left_endpoints = on_left_inner_wall & ...
+            ((abs(mat_points(:,2) - left_y_min) <= tol) | (abs(mat_points(:,2) - left_y_max) <= tol));
+        on_left_inner_wall(left_endpoints) = false;
+    end
+
+    if any(on_right_inner_wall)
+        right_y = mat_points(on_right_inner_wall,2);
+        right_y_min = min(right_y);
+        right_y_max = max(right_y);
+        right_endpoints = on_right_inner_wall & ...
+            ((abs(mat_points(:,2) - right_y_min) <= tol) | (abs(mat_points(:,2) - right_y_max) <= tol));
+        on_right_inner_wall(right_endpoints) = false;
+    end
+
     on_inner_walls = on_left_inner_wall | on_right_inner_wall;
 
     if BOUNDARY_W.fix_inner_walls_x

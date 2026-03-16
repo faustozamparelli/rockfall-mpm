@@ -146,8 +146,8 @@ int main(int argc, char** argv) {
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
     // 1e) Track boundary edges using alpha-shape and compute normals
-    const auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-    const auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
+    auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+    auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
 
     // 1f) Export initial conditions to paraview (time = start_step)
     export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
@@ -264,19 +264,6 @@ int main(int argc, char** argv) {
                 Du.setZero();
                 ParticleStrainState strain_state(ptcls.num_particles);
                 ParticleStressState stress_state(ptcls.num_particles);
-
-                static bool printed_penalty_call_debug = false;
-                if (!printed_penalty_call_debug) {
-                    if (!boundary_normals_per_particle.empty()) {
-                        std::cout << "[PenaltyCall@main] normals_ptr=" << boundary_normals_per_particle.data()
-                                  << ", size=" << boundary_normals_per_particle.size()
-                                  << ", n0=(" << boundary_normals_per_particle[0][0]
-                                  << ", " << boundary_normals_per_particle[0][1] << ")\n";
-                    } else {
-                        std::cout << "[PenaltyCall@main] normals vector is empty\n";
-                    }
-                    printed_penalty_call_debug = true;
-                }
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle);
@@ -408,8 +395,8 @@ int main(int argc, char** argv) {
         }
 
         // Track boundary edges using alpha-shape and compute normals
-        const auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-        const auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
+        boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+        boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
         std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
       
         // Export simulation results for visualization at selected cadence
