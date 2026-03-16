@@ -304,44 +304,37 @@ std::vector<BoundaryEdge> BoundaryTracker::track_outer_boundary_edges(const part
     return output;
 }
 
-std::vector<AlphaTriangulationEdge> BoundaryTracker::extract_alpha_triangulation_edges(const particles_t& ptcls,
-                                                                                        double alpha) const {
-    if (ptcls.num_particles < 2 || alpha <= 0.0) {
-        return {};
+std::vector<std::array<double, 2>> BoundaryTracker::get_normals_per_particle(const particles_t& ptcls,
+                                                                              const std::vector<BoundaryEdge>& boundary_edges) const {
+    std::vector<std::array<double, 2>> normals(static_cast<std::size_t>(ptcls.num_particles), {0.0, 0.0});
+    std::vector<int> counts(static_cast<std::size_t>(ptcls.num_particles), 0);
+
+    for (const auto& edge : boundary_edges) {
+        if (edge.id0 < static_cast<std::size_t>(ptcls.num_particles)) {
+            normals[edge.id0][0] += edge.nx;
+            normals[edge.id0][1] += edge.ny;
+            counts[edge.id0] += 1;
+        }
+        if (edge.id1 < static_cast<std::size_t>(ptcls.num_particles)) {
+            normals[edge.id1][0] += edge.nx;
+            normals[edge.id1][1] += edge.ny;
+            counts[edge.id1] += 1;
+        }
     }
 
-    std::vector<std::pair<Point, std::size_t>> cgal_points;
-    cgal_points.reserve(static_cast<std::size_t>(ptcls.num_particles));
     for (std::size_t ip = 0; ip < static_cast<std::size_t>(ptcls.num_particles); ++ip) {
-        cgal_points.emplace_back(Point(ptcls.x[ip], ptcls.y[ip]), ip);
+        if (counts[ip] <= 0) {
+            continue;
+        }
+
+        const double nx = normals[ip][0];
+        const double ny = normals[ip][1];
+        const double norm = std::sqrt(nx * nx + ny * ny);
+        if (norm > 0.0) {
+            normals[ip][0] /= norm;
+            normals[ip][1] /= norm;
+        }
     }
 
-    AlphaShape2 A(cgal_points.begin(), cgal_points.end(), alpha, AlphaShape2::GENERAL);
-
-    std::vector<AlphaTriangulationEdge> edges;
-    for (auto e = A.finite_edges_begin(); e != A.finite_edges_end(); ++e) {
-        const auto face = e->first;
-        const int opposite = e->second;
-
-        const auto id0 = face->vertex((opposite + 1) % 3)->info();
-        const auto id1 = face->vertex((opposite + 2) % 3)->info();
-        const auto cls = A.classify(*e);
-
-        AlphaTriangulationEdge out;
-        out.id0 = std::min(id0, id1);
-        out.id1 = std::max(id0, id1);
-        out.alpha_class = static_cast<int>(cls);
-        edges.push_back(out);
-    }
-
-    std::sort(edges.begin(), edges.end(), [](const AlphaTriangulationEdge& a, const AlphaTriangulationEdge& b) {
-        if (a.id0 != b.id0) return a.id0 < b.id0;
-        if (a.id1 != b.id1) return a.id1 < b.id1;
-        return a.alpha_class < b.alpha_class;
-    });
-    edges.erase(std::unique(edges.begin(), edges.end(), [](const AlphaTriangulationEdge& a, const AlphaTriangulationEdge& b) {
-        return a.id0 == b.id0 && a.id1 == b.id1;
-    }), edges.end());
-
-    return edges;
+    return normals;
 }

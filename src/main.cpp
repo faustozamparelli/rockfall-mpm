@@ -145,10 +145,15 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<int>> bc_info=
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
-    // 1e) Export initial conditions to paraview (time = start_step)
-    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+    // 1e) Track boundary edges using alpha-shape and compute normals
+    const auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+    const auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
 
-    //  1f) create instance of assemblers and linear solver
+    // 1f) Export initial conditions to paraview (time = start_step)
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+    export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
+
+    //  1g) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
     PhaseFieldAssembler PF_assembler;
     LinearSolver linear_solver;
@@ -260,8 +265,21 @@ int main(int argc, char** argv) {
                 ParticleStrainState strain_state(ptcls.num_particles);
                 ParticleStressState stress_state(ptcls.num_particles);
 
+                static bool printed_penalty_call_debug = false;
+                if (!printed_penalty_call_debug) {
+                    if (!boundary_normals_per_particle.empty()) {
+                        std::cout << "[PenaltyCall@main] normals_ptr=" << boundary_normals_per_particle.data()
+                                  << ", size=" << boundary_normals_per_particle.size()
+                                  << ", n0=(" << boundary_normals_per_particle[0][0]
+                                  << ", " << boundary_normals_per_particle[0][1] << ")\n";
+                    } else {
+                        std::cout << "[PenaltyCall@main] normals vector is empty\n";
+                    }
+                    printed_penalty_call_debug = true;
+                }
+
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
+                auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle);
                 res_u += (f_ext_penalty - f_int_penalty);
                 f_penalty_for_load = (f_ext_penalty - f_int_penalty);
 
@@ -299,7 +317,7 @@ int main(int argc, char** argv) {
                     res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
+                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle);
                     res_u += (f_ext_penalty - f_int_penalty);
                     f_penalty_for_load = (f_ext_penalty - f_int_penalty);  // store net penalty force for load path diagram
 
@@ -389,21 +407,20 @@ int main(int argc, char** argv) {
             step(p);
         }
 
+        // Track boundary edges using alpha-shape and compute normals
         const auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+        const auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
         std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
       
         // Export simulation results for visualization at selected cadence
         double t_io_export_s = 0.0;
         if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
             const auto t_io_export_start = clock::now();
-            const auto triangulation_edges = boundary_tracker.extract_alpha_triangulation_edges(ptcls, settings.boundary_alpha);
-            export_alpha_triangulation_vtp(ptcls, triangulation_edges, settings.data_dir, current_step, "time");
-            export_boundary_vtp(ptcls, boundary_edges, settings.data_dir, current_step, "time");
+            export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
             export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
-
 
         const auto t_io_restart_step_start = clock::now();
         const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
