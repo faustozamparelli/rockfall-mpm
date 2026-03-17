@@ -23,10 +23,10 @@
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = true;
+    bool is_phase_field = false;
     bool is_elasticity = true;
     bool is_plane_stress = false;
-    bool enable_boundary_tracking = false;
+    bool enable_boundary_tracking = true;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
@@ -35,13 +35,14 @@ struct UserSettings {
                                 "f_ext_penalty_x_p", "f_ext_penalty_y_p",
                                 "f_int_penalty_x_p", "f_int_penalty_y_p"};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
     int n_ext_it = 1;
     int n_int_it = 100;
     int export_every_steps = 1;
+    int restart_every_steps = 10;
     double boundary_alpha = 10;
 
     double tol_ph = 1e-8;
@@ -151,10 +152,13 @@ int main(int argc, char** argv) {
         settings.data_dir = settings.data_file.substr(0, last_slash + 1);
     }
 
+    settings.restart_every_steps = std::max(1, settings.restart_every_steps);
+
     std::cout << "Input file: " << settings.data_file << "\n"
               << "Steps this run: " << settings.n_time_it << "\n"
               << "Start step index: " << settings.start_step << "\n"
-              << "Export visualization every: " << settings.export_every_steps << " step(s)\n";
+              << "Export visualization every: " << settings.export_every_steps << " step(s)\n"
+              << "Save restart every: " << settings.restart_every_steps << " step(s)\n";
 
     
     /*=================================================
@@ -503,26 +507,29 @@ int main(int argc, char** argv) {
         step_timing.add("io_visualization_export", t_io_export_s);
 
         const auto t_io_restart_step_start = clock::now();
-        const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
-        write_restart_checkpoint(current_restart_step_file,
-                                 ptcls,
-                                 grid_vars,
-                                 bc_info,
-                                 jfile["grid_properties"],
-                                 current_step);
+        const bool save_restart_now = ((current_step - settings.start_step) % settings.restart_every_steps == 0);
+        if (save_restart_now) {
+            const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
+            write_restart_checkpoint(current_restart_step_file,
+                                     ptcls,
+                                     grid_vars,
+                                     bc_info,
+                                     jfile["grid_properties"],
+                                     current_step);
 
-        // Keep only current per-step restart file to limit disk usage
-        const int previous_step = current_step - 1;
-        if (previous_step >= settings.start_step + 1) {
-            const std::string previous_restart_step_file =
-                settings.data_dir + "DATA_restart_step_" + std::to_string(previous_step) + ".json";
-            std::error_code remove_ec;
-            std::filesystem::remove(previous_restart_step_file, remove_ec);
-            if (remove_ec) {
-                std::cerr << "  Warning: could not remove old restart file "
-                          << previous_restart_step_file
-                          << " (" << remove_ec.message() << ")"
-                          << std::endl;
+            // Keep only latest scheduled restart file to limit disk usage
+            const int previous_restart_step = current_step - settings.restart_every_steps;
+            if (previous_restart_step >= settings.start_step + settings.restart_every_steps) {
+                const std::string previous_restart_step_file =
+                    settings.data_dir + "DATA_restart_step_" + std::to_string(previous_restart_step) + ".json";
+                std::error_code remove_ec;
+                std::filesystem::remove(previous_restart_step_file, remove_ec);
+                if (remove_ec) {
+                    std::cerr << "  Warning: could not remove old restart file "
+                              << previous_restart_step_file
+                              << " (" << remove_ec.message() << ")"
+                              << std::endl;
+                }
             }
         }
         const auto t_io_restart_step_end = clock::now();

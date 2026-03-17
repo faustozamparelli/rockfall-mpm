@@ -16,9 +16,9 @@ Usage:
   ./run.sh [DATA_FILE] [N_STEPS] [START_STEP]   (legacy)
 
 Arguments:
-    N_STEPS     Number of steps to run in this execution (default: 100)
-    START_STEP  Starting global step index for output naming/restart (default: 0)
-        EXPORT_EVERY  Export visualization every N steps (default: 1)
+    N_STEPS     Number of steps to run in this execution (default: from src/main.cpp)
+    START_STEP  Starting global step index for output naming/restart (default: from src/main.cpp)
+        EXPORT_EVERY  Export visualization every N steps (default: from src/main.cpp)
     DATA_FILE   Optional explicit input JSON file override
 
 Automatic input file selection:
@@ -44,13 +44,18 @@ is_integer() {
 
 N_STEPS="100"
 START_STEP="0"
-EXPORT_EVERY="1"
+EXPORT_EVERY="10"
 DATA_FILE=""
 
 ARG1="${1:-}"
 ARG2="${2:-}"
 ARG3="${3:-}"
 ARG4="${4:-}"
+USE_INTERNAL_DEFAULTS=false
+
+if [[ -z "${ARG1}" && -z "${ARG2}" && -z "${ARG3}" && -z "${ARG4}" ]]; then
+    USE_INTERNAL_DEFAULTS=true
+fi
 
 if [[ -n "${ARG1}" && -z "${ARG2}" && -z "${ARG3}" ]]; then
     if is_integer "${ARG1}"; then
@@ -135,14 +140,18 @@ if [[ -n "${DATA_FILE}" && ! -f "${DATA_FILE}" ]]; then
 fi
 
 echo "Building and running TWINFALL..."
-if [[ -n "${DATA_FILE}" ]]; then
+if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
+    echo "Input/steps/export cadence: <from src/main.cpp defaults>"
+elif [[ -n "${DATA_FILE}" ]]; then
     echo "Input file: ${DATA_FILE}"
 else
     echo "Input file: <from src/main.cpp defaults>"
 fi
-echo "Steps this run: ${N_STEPS}"
-echo "Start step index: ${START_STEP}"
-echo "Export visualization every: ${EXPORT_EVERY} step(s)"
+if [[ "${USE_INTERNAL_DEFAULTS}" != true ]]; then
+    echo "Steps this run: ${N_STEPS}"
+    echo "Start step index: ${START_STEP}"
+    echo "Export visualization every: ${EXPORT_EVERY} step(s)"
+fi
 
 # Create build directory if it doesn't exist
 if [ ! -d "build" ]; then
@@ -163,7 +172,9 @@ echo "Building (incremental)..."
 cmake --build .
 
 echo "Build successful! Running TWINFALL..."
-if [[ -n "${DATA_FILE}" ]]; then
+if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
+    ./TWINFALL
+elif [[ -n "${DATA_FILE}" ]]; then
     ./TWINFALL "${DATA_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
 else
     ./TWINFALL "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"

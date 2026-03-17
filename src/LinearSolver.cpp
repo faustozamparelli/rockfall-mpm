@@ -89,13 +89,13 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
               << " | total=" << t_total_ms << " s"
               << std::endl;
 
-    const std::string safe_name = sanitize_prob_name(prob_name);
+    /*const std::string safe_name = sanitize_prob_name(prob_name);
     const std::string base = safe_name + "_step_" + std::to_string(time_step);
     const auto out_path = std::filesystem::path(output_dir);
     std::filesystem::create_directories(out_path);
     exportEigenToCSV(K_local, (out_path / (base + "_K.csv")).string());
     exportEigenToCSV(f, (out_path / (base + "_rhs.csv")).string());
-    exportEigenToCSV(solution, (out_path / (base + "_sol.csv")).string());
+    exportEigenToCSV(solution, (out_path / (base + "_sol.csv")).string());*/
 
     return solution;
         
