@@ -1,7 +1,22 @@
 #include "LinearSolver.h"
+#include "utils.h"
+#include <Eigen/UmfPackSupport>
 #include <iomanip>  // For std::setprecision, std::scientific
 #include <fstream>  // For file operations
 #include <chrono>
+#include <cctype>
+#include <filesystem>
+
+namespace {
+std::string sanitize_prob_name(std::string text) {
+    for (char& ch : text) {
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) {
+            ch = '_';
+        }
+    }
+    return text;
+}
+}
 
 // Constructor
 LinearSolver::LinearSolver() {
@@ -12,11 +27,15 @@ void LinearSolver::set_strategy(Strategy strategy) {
 }
 
 Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
-     const Eigen::VectorXd& f,
-    const std::string& prob_name) {
-    Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt_solver;
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt_solver;
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> lu_solver;
+    const Eigen::VectorXd& f,
+    const std::string& prob_name,
+    int time_step,
+    const std::string& output_dir) {
+    Eigen::SparseMatrix<double> K_local = K;
+    K_local.makeCompressed();
+
+    Eigen::UmfPackLU<Eigen::SparseMatrix<double>> umfpack_solver;
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> sparse_lu_solver;
     std::string solver_name;
 
     using clock = std::chrono::steady_clock;
@@ -25,61 +44,32 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     const auto t0 = clock::now();
 
     Eigen::VectorXd solution;
-    bool factor_ok = false;
-
-    if (strategy_ == Strategy::LLT_FIRST) {
-        llt_solver.compute(K);
-        if (llt_solver.info() == Eigen::Success) {
-            solver_name = "SimplicialLLT";
-            factor_ok = true;
-        } else {
-            ldlt_solver.compute(K);
-            if (ldlt_solver.info() == Eigen::Success) {
-                solver_name = "SimplicialLDLT(fallback)";
-                factor_ok = true;
-            }
-        }
-    } else {
-        ldlt_solver.compute(K);
-        if (ldlt_solver.info() == Eigen::Success) {
-            solver_name = "SimplicialLDLT";
-            factor_ok = true;
-        } else {
-            llt_solver.compute(K);
-            if (llt_solver.info() == Eigen::Success) {
-                solver_name = "SimplicialLLT(fallback)";
-                factor_ok = true;
-            }
-        }
+    umfpack_solver.compute(K_local);
+    const bool factor_ok = (umfpack_solver.info() == Eigen::Success);
+    if (factor_ok) {
+        solver_name = "UmfPackLU";
     }
 
     const auto t1 = clock::now();
 
     if (factor_ok) {
-        if (solver_name.find("LLT") != std::string::npos) {
-            solution = llt_solver.solve(f);
-        } else {
-            solution = ldlt_solver.solve(f);
-        }
+        solution = umfpack_solver.solve(f);
     } else {
         solver_name = "SparseLU(fallback)";
-        lu_solver.compute(K);
-        if (lu_solver.info() != Eigen::Success) {
-            std::cerr << "    ERROR: " << prob_name << " matrix decomposition failed for LLT, LDLT, and SparseLU!" << std::endl;
+        sparse_lu_solver.compute(K_local);
+        if (sparse_lu_solver.info() != Eigen::Success) {
+            std::cerr << "    ERROR: " << prob_name << " matrix decomposition failed for UMFPACK and SparseLU!" << std::endl;
             return Eigen::VectorXd::Zero(f.size());
         }
-        solution = lu_solver.solve(f);
+        solution = sparse_lu_solver.solve(f);
     }
 
     const auto t2 = clock::now();
 
-    const bool used_llt = (solver_name.find("LLT") != std::string::npos);
-    const bool used_ldlt = (solver_name.find("LDLT") != std::string::npos);
-    const bool solve_ok = used_llt
-        ? (llt_solver.info() == Eigen::Success)
-        : (used_ldlt
-            ? (ldlt_solver.info() == Eigen::Success)
-            : (lu_solver.info() == Eigen::Success));
+    const bool used_umfpack = (solver_name == "UmfPackLU");
+    const bool solve_ok = used_umfpack
+        ? (umfpack_solver.info() == Eigen::Success)
+        : (sparse_lu_solver.info() == Eigen::Success);
 
     if (!solve_ok) {
         std::cerr << "    ERROR: " << prob_name << " solve failed!" << std::endl;
@@ -92,12 +82,21 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
 
     std::cout << "      " << prob_name << " linear system solved successfully"
               << " | solver=" << solver_name
-              << " | n=" << K.rows()
-              << " | nnz=" << K.nonZeros()
+              << " | n=" << K_local.rows()
+              << " | nnz=" << K_local.nonZeros()
               << " | factor=" << std::fixed << std::setprecision(3) << t_factor_ms << " s"
               << " | solve=" << t_solve_ms << " s"
               << " | total=" << t_total_ms << " s"
               << std::endl;
+
+    const std::string safe_name = sanitize_prob_name(prob_name);
+    const std::string base = safe_name + "_step_" + std::to_string(time_step);
+    const auto out_path = std::filesystem::path(output_dir);
+    std::filesystem::create_directories(out_path);
+    exportEigenToCSV(K_local, (out_path / (base + "_K.csv")).string());
+    exportEigenToCSV(f, (out_path / (base + "_rhs.csv")).string());
+    exportEigenToCSV(solution, (out_path / (base + "_sol.csv")).string());
+
     return solution;
         
 }

@@ -24,7 +24,11 @@ public:
     void set_strategy(Strategy strategy);
 
     // Solve sparse linear system K * u = f with selected strategy and fallbacks
-    Eigen::VectorXd solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& f, const std::string& prob_name);
+    Eigen::VectorXd solve(const Eigen::SparseMatrix<double>& K,
+                          const Eigen::VectorXd& f,
+                          const std::string& prob_name,
+                          int time_step,
+                          const std::string& output_dir);
 
 private:
     Strategy strategy_ = Strategy::LDLT_FIRST;

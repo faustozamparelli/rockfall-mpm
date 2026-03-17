@@ -1,27 +1,26 @@
-% Script to load Eigen matrices exported to CSV format
+% Script to load Eigen linear-system exports from TWINFALL
+% New filename format:
+%   <sanitized_prob_name>_step_<time_step>_K.csv
+%   <sanitized_prob_name>_step_<time_step>_rhs.csv
+%   <sanitized_prob_name>_step_<time_step>_sol.csv
 
 dataDir = '../data/kakouris_1/';
-time_step = 0;
-ext_it = 0;
-int_it=0;
+prob_name = 'Elasticity Problem';   % or 'Phase Field Problem'
+time_step = 3;
 
-% Construct file prefix
-prefix = [dataDir 'phasefield_time' num2str(time_step) '_ext' num2str(ext_it) '_int' num2str(int_it)];
+% Match C++ sanitization: replace non-alphanumeric/non-underscore with '_'
+safe_name = regexprep(prob_name, '[^A-Za-z0-9_]', '_');
+base = [dataDir safe_name '_step_' num2str(time_step)];
 
-% Load dense matrix or vector
-f = csvread([prefix '_f.csv']);
-%u = csvread([prefix '_u.csv']);
+% Load rhs and solution vectors
+rhs = csvread([base '_rhs.csv']);
+sol = csvread([base '_sol.csv']);
 
-% Load sparse matrix (first line has: rows, cols, nnz)
-data = csvread([prefix '_K.csv']);
+% Load sparse matrix K (COO format)
+data = csvread([base '_K.csv']);
 meta = data(1,:);
-rows = meta(1); cols = meta(2); nnz = meta(3);
+rows = meta(1);
+cols = meta(2);
 entries = data(2:end,:);
 K = sparse(entries(:,1), entries(:,2), entries(:,3), rows, cols);
-
-% Load sparse matrix (first line has: rows, cols, nnz)
-data = csvread([prefix '_Kpenalty.csv']);
-meta = data(1,:);
-rows = meta(1); cols = meta(2); nnz = meta(3);
-entries = data(2:end,:);
-Kpenalty = sparse(entries(:,1), entries(:,2), entries(:,3), rows, cols);
+matlab_sol=K\rhs;

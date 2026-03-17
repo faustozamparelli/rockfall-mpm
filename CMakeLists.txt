@@ -18,6 +18,12 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 add_subdirectory(external/eigen)
 find_package(ZLIB REQUIRED)
 find_package(CGAL REQUIRED)
+find_package(SuiteSparse REQUIRED)
+
+find_path(SUITESPARSE_INCLUDE_DIR NAMES umfpack.h PATH_SUFFIXES suitesparse)
+if (SUITESPARSE_INCLUDE_DIR)
+    include_directories(${SUITESPARSE_INCLUDE_DIR})
+endif()
 
 # --- Include directories ---
 include_directories(
@@ -67,3 +73,9 @@ add_executable(${PROJECT_NAME} ${MAIN_FILE} ${SOLVER_SOURCES} ${LIB_SOURCES})
 target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
 target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
 target_link_libraries(${PROJECT_NAME} PRIVATE CGAL::CGAL)
+
+if (TARGET SuiteSparse::umfpack)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::umfpack)
+else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE umfpack amd colamd suitesparseconfig)
+endif()

@@ -23,11 +23,10 @@
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true;
     bool is_plane_stress = false;
-    bool enable_csv_debug_output = false;
-    bool prefer_llt_solver = true;
+    bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
@@ -36,7 +35,7 @@ struct UserSettings {
                                 "f_ext_penalty_x_p", "f_ext_penalty_y_p",
                                 "f_int_penalty_x_p", "f_int_penalty_y_p"};
 
-    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
+    std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
@@ -49,6 +48,39 @@ struct UserSettings {
     double tol_el = 1e-5;
 
     int start_step = 0;
+};
+
+struct TimingBreakdown {
+    std::map<std::string, double> seconds_by_label;
+
+    void add(const std::string& label, double value_seconds) {
+        seconds_by_label[label] += value_seconds;
+    }
+
+    void merge(const TimingBreakdown& other) {
+        for (const auto& [label, value] : other.seconds_by_label) {
+            seconds_by_label[label] += value;
+        }
+    }
+
+    void print_sorted(const std::string& title, double normalize = 1.0) const {
+        std::vector<std::pair<std::string, double>> rows;
+        rows.reserve(seconds_by_label.size());
+        for (const auto& [label, value] : seconds_by_label) {
+            rows.emplace_back(label, value / normalize);
+        }
+
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            return a.second > b.second;
+        });
+
+        std::cout << title << "\n";
+        for (const auto& [label, value] : rows) {
+            std::cout << "    - " << std::left << std::setw(30) << label
+                      << " : " << std::right << std::fixed << std::setprecision(6)
+                      << value << " s\n";
+        }
+    }
 };
 
 static void write_restart_checkpoint(const std::string& filename,
@@ -145,25 +177,31 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<int>> bc_info=
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
-    // 1e) Track boundary edges using alpha-shape and compute normals
-    auto boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-    auto boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
+    // 1e) Track boundary edges using alpha-shape and compute normals (optional)
+    std::vector<BoundaryEdge> boundary_edges;
+    std::vector<std::array<double, 2>> boundary_normals_per_particle;
+    if (settings.enable_boundary_tracking) {
+        boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+        boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
+    }
 
     // 1f) Export initial conditions to paraview (time = start_step)
     export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
-    export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
+    if (settings.enable_boundary_tracking) {
+        export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
+    }
 
     //  1g) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
     PhaseFieldAssembler PF_assembler;
     LinearSolver linear_solver;
-    linear_solver.set_strategy(settings.prefer_llt_solver
-                                   ? LinearSolver::Strategy::LLT_FIRST
-                                   : LinearSolver::Strategy::LDLT_FIRST);
 
     Eigen::VectorXd f_ext;
     std::vector<LoadPathPoint> load_path_history =
         import_load_path_diagram(settings.data_dir + "load_path_diagram.csv");
+
+    TimingBreakdown cumulative_timing;
+    int completed_steps = 0;
 
 
 
@@ -172,23 +210,38 @@ int main(int argc, char** argv) {
     ========================================*/
     for (int time_it = 0; time_it < settings.n_time_it; ++time_it) {
         const int current_step = settings.start_step + time_it + 1;
+        const auto t_step_start = clock::now();
+        TimingBreakdown step_timing;
+
+        auto add_timing = [&](const std::string& label, const clock::time_point& t0) {
+            step_timing.add(label, sec(clock::now() - t0).count());
+        };
+
         std::cout << "\n";
         std::cout << BOLD << "===== TIME ITERATION " << (time_it + 1) << "/" << settings.n_time_it
                   << " (global step " << current_step << ") =====" << RESET << "\n\n";
 
         // 2a) Create particle <-> grid connectivity
+        const auto t_mesh_start = clock::now();
         ptcls.init_particle_mesh ();
+        add_timing("mesh_connectivity", t_mesh_start);
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         // 2b) compute B-matrices for all particles
+        const auto t_bmats_start = clock::now();
         auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
+        add_timing("B_matrix_precompute", t_bmats_start);
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
+        const auto t_dof_el_start = clock::now();
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
+        add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
         // 2d) Compute DOF mapping for phase field [active]
+        const auto t_dof_pf_start = clock::now();
         auto PF_dof_map = PF_assembler.compute_phasefield_dof_mapping(ptcls);
+        add_timing("dof_mapping_phasefield", t_dof_pf_start);
 
         // 2e) Before cleaning the grid vars, compute external forces at beginning of time step
         Eigen::VectorXd f_ext_ref(EL_system_size); 
@@ -205,7 +258,9 @@ int main(int argc, char** argv) {
         }
 
          //external forces for current time step
+        const auto t_fext_start = clock::now();
         f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map);
+        add_timing("external_force_assembly", t_fext_start);
         // increment of external forces (residual) -  non zero only in the degrees of freedom
         Eigen::VectorXd res_u = f_ext-f_ext_ref;
         res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
@@ -220,22 +275,26 @@ int main(int argc, char** argv) {
         Eigen::VectorXd f_penalty_for_load = Eigen::VectorXd::Zero(EL_system_size);
 
         if (settings.is_phase_field) {
+            const auto t_pf_assembly_start = clock::now();
             // 3a) Assemble phase field right-hand side vector and map to Eigen vector
             ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
             f_ph = PF_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ph_g", PF_dof_map);
 
             // 3b) Assemble phase field stiffness matrix
             K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
+            add_timing("phasefield_initial_assembly", t_pf_assembly_start);
 
         }
 
-    
+        const auto t_ext_loop_start = clock::now();
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             std::cout << BOLD << "  --- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
             
             if (settings.is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
-                c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem");
+                const auto t_pf_solve_start = clock::now();
+                c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem", current_step, settings.data_dir);
+                add_timing("phasefield_linear_solve", t_pf_solve_start);
 
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
                 exportEigenToCSV(K_ph, prefix + "_K.csv");
@@ -266,7 +325,11 @@ int main(int argc, char** argv) {
                 ParticleStressState stress_state(ptcls.num_particles);
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle);
+                const auto t_penalty0_start = clock::now();
+                auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                    ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
+                    : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
+                add_timing("penalty_assembly", t_penalty0_start);
                 res_u += (f_ext_penalty - f_int_penalty);
                 f_penalty_for_load = (f_ext_penalty - f_int_penalty);
 
@@ -276,17 +339,24 @@ int main(int argc, char** argv) {
                    
                      // 4b) compute constitutive matrices for all particles
                     const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
+                    const auto t_constitutive_start = clock::now();
                     auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress);
+                    add_timing("elasticity_constitutive", t_constitutive_start);
                     
                     // 4c) Assemble stiffness matrix
+                    const auto t_k_start = clock::now();
                     auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
+                    add_timing("elasticity_stiffness_assembly", t_k_start);
                     
                     K_global += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
-                    Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem");
+                    const auto t_el_solve_start = clock::now();
+                    Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem", current_step, settings.data_dir);
+                    add_timing("elasticity_linear_solve", t_el_solve_start);
 
                     // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
+                    const auto t_update_start = clock::now();
                     EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
                     
                     // 4f) Compute strain state from displacement increment
@@ -304,9 +374,12 @@ int main(int argc, char** argv) {
                     res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [f_ext_penalty, f_int_penalty, K_penalty] = EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle);
+                    auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                        ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
+                        : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
                     res_u += (f_ext_penalty - f_int_penalty);
                     f_penalty_for_load = (f_ext_penalty - f_int_penalty);  // store net penalty force for load path diagram
+                    add_timing("elasticity_state_update", t_update_start);
 
                 
                     // 4j) Check convergence
@@ -319,6 +392,7 @@ int main(int argc, char** argv) {
 
                     const auto t_inner_end = clock::now();
                     const double t_inner_s = sec(t_inner_end - t_inner_start).count();
+                    step_timing.add("elasticity_inner_iteration_total", t_inner_s);
                     std::cout << "    Inner iteration total [s]: " << std::fixed << std::setprecision(3)
                               << t_inner_s << "\n\n";
 
@@ -348,13 +422,17 @@ int main(int argc, char** argv) {
 
                 } 
             } 
+            const auto t_history_start = clock::now();
             EL_assembler.compute_History_Field(ptcls, settings.is_plane_stress);
+            add_timing("history_field_update", t_history_start);
 
             Eigen::VectorXd res_ph;
             if (settings.is_phase_field) {
                 // compute the phase-field residual
+                 const auto t_pf_res_start = clock::now();
                  K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
                  res_ph = K_ph * c - f_ph;
+                 add_timing("phasefield_residual_eval", t_pf_res_start);
             } else { 
                 res_ph = Eigen::VectorXd::Zero(PF_dof_map.total_size);
             }
@@ -369,11 +447,15 @@ int main(int argc, char** argv) {
                 break;
             }            
         }
+        add_timing("external_loop_total", t_ext_loop_start);
         
         // Grid to particles: displacement at particles
+        const auto t_g2p_du_start = clock::now();
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
+        add_timing("g2p_displacement", t_g2p_du_start);
 
         // Build load path point: applied vertical load vs vertical displacement
+        const auto t_loadpath_total_start = clock::now();
         const auto load_point = build_load_path_point(ptcls,
                                                       f_penalty_for_load,
                                                       EL_dof_map.ndofs.x,
@@ -387,27 +469,38 @@ int main(int argc, char** argv) {
         export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
         const auto t_io_loadpath_end = clock::now();
         const double t_io_loadpath_s = sec(t_io_loadpath_end - t_io_loadpath_start).count();
+        add_timing("load_path_total", t_loadpath_total_start);
+        step_timing.add("io_load_path", t_io_loadpath_s);
 
         // Update particle positions using stepper
+        const auto t_stepper_start = clock::now();
         stepper step(ptcls.x, ptcls.y, ptcls.dprops["ux_p"], ptcls.dprops["uy_p"]);
         for (size_t p = 0; p < ptcls.num_particles; ++p) {
             step(p);
         }
+        add_timing("particle_position_update", t_stepper_start);
 
-        // Track boundary edges using alpha-shape and compute normals
-        boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-        boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
-        std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
+        // Track boundary edges using alpha-shape and compute normals (optional)
+        if (settings.enable_boundary_tracking) {
+            const auto t_boundary_start = clock::now();
+            boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
+            boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
+            add_timing("boundary_tracking", t_boundary_start);
+            std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
+        }
       
         // Export simulation results for visualization at selected cadence
         double t_io_export_s = 0.0;
         if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
             const auto t_io_export_start = clock::now();
-            export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
+            if (settings.enable_boundary_tracking) {
+                export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
+            }
             export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
+        step_timing.add("io_visualization_export", t_io_export_s);
 
         const auto t_io_restart_step_start = clock::now();
         const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
@@ -434,14 +527,27 @@ int main(int argc, char** argv) {
         }
         const auto t_io_restart_step_end = clock::now();
         const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();
+        step_timing.add("io_restart_checkpoint", t_io_restart_step_s);
 
         const double t_io_total_s = t_io_loadpath_s + t_io_export_s + t_io_restart_step_s;
+        step_timing.add("io_total", t_io_total_s);
         std::cout << "  Output I/O timing [s]"
                   << " | load_path=" << std::fixed << std::setprecision(3) << t_io_loadpath_s
                   << " | export_data=" << t_io_export_s
                   << " | restart_step=" << t_io_restart_step_s
                   << " | total=" << t_io_total_s
                   << std::endl;
+
+        const double t_step_total_s = sec(clock::now() - t_step_start).count();
+        step_timing.add("time_step_total", t_step_total_s);
+
+        std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
+        step_timing.print_sorted("  (sorted by descending cost)");
+
+        cumulative_timing.merge(step_timing);
+        ++completed_steps;
+        std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
+        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
         
     } // End time loop
 
