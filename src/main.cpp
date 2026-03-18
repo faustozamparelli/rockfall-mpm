@@ -23,10 +23,10 @@
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true;
     bool is_plane_stress = false;
-    bool enable_boundary_tracking = true;
+    bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv" or "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
                                 "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
@@ -35,20 +35,20 @@ struct UserSettings {
                                 "f_ext_penalty_x_p", "f_ext_penalty_y_p",
                                 "f_int_penalty_x_p", "f_int_penalty_y_p"};
 
-    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
+    std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
-    int n_ext_it = 1;
+    int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 1;
+    int export_every_steps = 10;
     int restart_every_steps = 10;
     double boundary_alpha = 10;
 
-    double tol_ph = 1e-8;
+    double tol_ph = 1e-6;
     double tol_el = 1e-5;
 
-    int start_step = 0;
+    int start_step = 210;
 };
 
 struct TimingBreakdown {
@@ -129,10 +129,12 @@ int main(int argc, char** argv) {
     };
 
     int arg_index = 1;
+    bool data_file_provided_via_cli = false;
     if (argc > 1) {
         const std::string first_arg = argv[1];
         if (!is_nonnegative_integer(first_arg)) {
             settings.data_file = first_arg;
+            data_file_provided_via_cli = true;
             arg_index = 2;
         }
     }
@@ -150,6 +152,70 @@ int main(int argc, char** argv) {
     auto last_slash = settings.data_file.find_last_of("/");
     if (last_slash != std::string::npos) {
         settings.data_dir = settings.data_file.substr(0, last_slash + 1);
+    }
+
+    if (!data_file_provided_via_cli && settings.start_step > 0) {
+        const std::string exact_restart_file =
+            settings.data_dir + "DATA_restart_step_" + std::to_string(settings.start_step) + ".json";
+
+        if (std::filesystem::exists(exact_restart_file)) {
+            settings.data_file = exact_restart_file;
+        } else {
+            const std::string restart_prefix = "DATA_restart_step_";
+            const std::string restart_suffix = ".json";
+            int best_step = -1;
+            std::string best_file;
+
+            std::error_code iter_ec;
+            for (const auto& entry : std::filesystem::directory_iterator(settings.data_dir, iter_ec)) {
+                if (iter_ec) {
+                    break;
+                }
+
+                std::error_code type_ec;
+                if (!entry.is_regular_file(type_ec) || type_ec) {
+                    continue;
+                }
+
+                const std::string filename = entry.path().filename().string();
+                if (filename.rfind(restart_prefix, 0) != 0) {
+                    continue;
+                }
+                if (filename.size() <= restart_prefix.size() + restart_suffix.size()) {
+                    continue;
+                }
+                if (filename.substr(filename.size() - restart_suffix.size()) != restart_suffix) {
+                    continue;
+                }
+
+                const std::string step_str = filename.substr(
+                    restart_prefix.size(),
+                    filename.size() - restart_prefix.size() - restart_suffix.size());
+
+                if (!is_nonnegative_integer(step_str)) {
+                    continue;
+                }
+
+                const int step = std::stoi(step_str);
+                if (step <= settings.start_step && step > best_step) {
+                    best_step = step;
+                    best_file = entry.path().string();
+                }
+            }
+
+            if (best_step >= 0) {
+                settings.data_file = best_file;
+                if (best_step != settings.start_step) {
+                    std::cout << "Warning: requested restart step " << settings.start_step
+                              << " not found. Falling back to latest available checkpoint at step "
+                              << best_step << ".\n";
+                    settings.start_step = best_step;
+                }
+            } else {
+                std::cout << "Warning: no restart checkpoint found for start_step=" << settings.start_step
+                          << ". Loading base input file instead: " << settings.data_file << "\n";
+            }
+        }
     }
 
     settings.restart_every_steps = std::max(1, settings.restart_every_steps);
@@ -545,7 +611,7 @@ int main(int argc, char** argv) {
                   << " | total=" << t_io_total_s
                   << std::endl;
 
-        const double t_step_total_s = sec(clock::now() - t_step_start).count();
+        /*const double t_step_total_s = sec(clock::now() - t_step_start).count();
         step_timing.add("time_step_total", t_step_total_s);
 
         std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
@@ -554,7 +620,7 @@ int main(int argc, char** argv) {
         cumulative_timing.merge(step_timing);
         ++completed_steps;
         std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
-        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
+        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));*/
         
     } // End time loop
 
