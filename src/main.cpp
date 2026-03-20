@@ -39,7 +39,7 @@ struct UserSettings {
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
-    int n_ext_it = 100;
+    int n_ext_it = 1;
     int n_int_it = 100;
     int export_every_steps = 10;
     int restart_every_steps = 10;
@@ -48,7 +48,7 @@ struct UserSettings {
     double tol_ph = 1e-6;
     double tol_el = 1e-5;
 
-    int start_step = 210;
+    int start_step = 0;
 };
 
 struct TimingBreakdown {
@@ -522,6 +522,9 @@ int main(int argc, char** argv) {
         // Grid to particles: displacement at particles
         const auto t_g2p_du_start = clock::now();
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
+        ptcls.dprops["Dux_p"] = std::vector<double>(ptcls.num_particles, 0.0);
+        ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
+        ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
         // Build load path point: applied vertical load vs vertical displacement
@@ -544,7 +547,7 @@ int main(int argc, char** argv) {
 
         // Update particle positions using stepper
         const auto t_stepper_start = clock::now();
-        stepper step(ptcls.x, ptcls.y, ptcls.dprops["ux_p"], ptcls.dprops["uy_p"]);
+        stepper step(ptcls.x, ptcls.y, ptcls.dprops["Dux_p"], ptcls.dprops["Duy_p"]);
         for (size_t p = 0; p < ptcls.num_particles; ++p) {
             step(p);
         }
