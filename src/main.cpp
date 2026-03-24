@@ -27,13 +27,9 @@ struct UserSettings {
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
-    std::string particle_export_format = "vtp"; // "csv" or "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y","ux_p", "uy_p", 
-                                "eps_xx_p", "eps_yy_p", "gamma_xy_p", 
-                                "sigma_xx_p", "sigma_yy_p", "sigma_xy_p",
-                                "ph_field_p", "H_p",
-                                "f_ext_penalty_x_p", "f_ext_penalty_y_p",
-                                "f_int_penalty_x_p", "f_int_penalty_y_p"};
+    std::string particle_export_format = "vtp"; // "csv", "vtp"
+    std::vector<std::string> particle_fields_to_export = {"x", "y"};
+    std::vector<std::string> grid_fields_to_export = {};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -256,7 +252,14 @@ int main(int argc, char** argv) {
     }
 
     // 1f) Export initial conditions to paraview (time = start_step)
-    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export);
+    {
+        const auto& ph = ptcls.dprops.at("ph_field_p");
+        std::vector<double> damage(ptcls.num_particles);
+        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
+            damage[ip] = 1.0 - ph[ip];
+        export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, settings.start_step, "time");
+    }
     if (settings.enable_boundary_tracking) {
         export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
     }
@@ -342,7 +345,7 @@ int main(int argc, char** argv) {
         Eigen::SparseMatrix<double> K_ph;
         Eigen::VectorXd c;
         Eigen::VectorXd f_ph;
-        Eigen::VectorXd f_penalty_for_load = Eigen::VectorXd::Zero(EL_system_size);
+        double F_load = 0.0;
 
         if (settings.is_phase_field) {
             const auto t_pf_assembly_start = clock::now();
@@ -401,7 +404,6 @@ int main(int argc, char** argv) {
                     : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
                 add_timing("penalty_assembly", t_penalty0_start);
                 res_u += (f_ext_penalty - f_int_penalty);
-                f_penalty_for_load = (f_ext_penalty - f_int_penalty);
 
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
                     std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
@@ -437,6 +439,14 @@ int main(int argc, char** argv) {
                     
                     // 4h) Compute internal force increment from particle stresses
                     auto f_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+                    ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
+                    // F_load = sum of f_int_y on particles with active weak BC in y (weak_bc_y * weak_bc_y_val > 0)
+                    F_load = 0.0;
+                    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                        if (ptcls.iprops.at("weak_bc_y")[ip] * ptcls.dprops.at("weak_bc_y_val")[ip] > 0.0) {
+                            F_load += ptcls.dprops.at("f_int_y_p")[ip];
+                        }
+                    }
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
                     res_u = (f_ext - f_ext_ref) - f_int;
@@ -448,7 +458,6 @@ int main(int argc, char** argv) {
                         ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
                         : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
                     res_u += (f_ext_penalty - f_int_penalty);
-                    f_penalty_for_load = (f_ext_penalty - f_int_penalty);  // store net penalty force for load path diagram
                     add_timing("elasticity_state_update", t_update_start);
 
                 
@@ -522,28 +531,25 @@ int main(int argc, char** argv) {
         // Grid to particles: displacement at particles
         const auto t_g2p_du_start = clock::now();
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
+
+        
         ptcls.dprops["Dux_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
-        // Build load path point: applied vertical load vs vertical displacement
+        // Save load path: step and F_load to CSV
         const auto t_loadpath_total_start = clock::now();
-        const auto load_point = build_load_path_point(ptcls,
-                                                      f_penalty_for_load,
-                                                      EL_dof_map.ndofs.x,
-                                                      EL_dof_map.ndofs.y,
-                                                      current_step);
-        load_path_diagram(load_path_history,
-                          load_point.step,
-                          load_point.vertical_displacement,
-                          load_point.applied_load);
-        const auto t_io_loadpath_start = clock::now();
-        export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
-        const auto t_io_loadpath_end = clock::now();
-        const double t_io_loadpath_s = sec(t_io_loadpath_end - t_io_loadpath_start).count();
+        {
+            const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
+            const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
+            std::ofstream lp_out(lp_file, std::ios::app);
+            if (write_header) {
+                lp_out << "step,F_load\n";
+            }
+            lp_out << current_step << "," << std::scientific << std::setprecision(10) << F_load << "\n";
+        }
         add_timing("load_path_total", t_loadpath_total_start);
-        step_timing.add("io_load_path", t_io_loadpath_s);
 
         // Update particle positions using stepper
         const auto t_stepper_start = clock::now();
@@ -569,7 +575,15 @@ int main(int argc, char** argv) {
             if (settings.enable_boundary_tracking) {
                 export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
             }
-            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format);
+            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, false);
+            // Export damage (= 1 - ph_field) for particles above threshold
+            {
+                const auto& ph = ptcls.dprops.at("ph_field_p");
+                std::vector<double> damage(ptcls.num_particles);
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
+                    damage[ip] = 1.0 - ph[ip];
+                export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, current_step, "time");
+            }
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
@@ -605,10 +619,9 @@ int main(int argc, char** argv) {
         const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();
         step_timing.add("io_restart_checkpoint", t_io_restart_step_s);
 
-        const double t_io_total_s = t_io_loadpath_s + t_io_export_s + t_io_restart_step_s;
+        const double t_io_total_s = t_io_export_s + t_io_restart_step_s;
         step_timing.add("io_total", t_io_total_s);
         std::cout << "  Output I/O timing [s]"
-                  << " | load_path=" << std::fixed << std::setprecision(3) << t_io_loadpath_s
                   << " | export_data=" << t_io_export_s
                   << " | restart_step=" << t_io_restart_step_s
                   << " | total=" << t_io_total_s

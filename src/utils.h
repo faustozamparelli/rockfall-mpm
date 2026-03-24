@@ -26,7 +26,18 @@ void export_data(const particles_t& ptcls,
                 int time, 
                 const std::string& label = "",
                 const std::vector<std::string>& particle_fields = {},
-                const std::string& particle_export_format = "csv");
+                const std::string& particle_export_format = "csv",
+                const std::vector<std::string>& grid_fields = {},
+                bool export_grid = true);
+
+// Export only particles where field_values[ip] > threshold (e.g. damage = 1 - ph_field)
+void export_threshold_vtp(const particles_t& ptcls,
+                          const std::vector<double>& field_values,
+                          const std::string& field_name,
+                          double threshold,
+                          const std::string& dataDir,
+                          int time,
+                          const std::string& label = "time");
 
 // Export boundary edges (line cells) with edge length and normal for ParaView
 void export_boundary_vtp(const particles_t& ptcls,

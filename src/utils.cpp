@@ -4,6 +4,9 @@
 #include <sstream>
 #include <cstdint>
 #include <cstring>
+#include <zlib.h>
+#include <stdexcept>
+
 
 namespace {
 
@@ -45,20 +48,41 @@ std::string base64_encode(const unsigned char* data, size_t len) {
     return out;
 }
 
+// Compress data with zlib and encode following the VTK spec:
+// VTK expects the header and the compressed data base64-encoded SEPARATELY
+// and then concatenated as two base64 strings.
+//
+// Header (4 x uint32_t, base64-encoded on its own):
+//   [num_blocks=1][uncompressed_block_size][last_partial_block_size][compressed_block_size]
+// Data (compressed bytes, base64-encoded on its own):
+//   zlib-deflated raw bytes
 template <typename T>
 std::string vtk_binary_payload(const std::vector<T>& values) {
-    const uint32_t byte_count = static_cast<uint32_t>(values.size() * sizeof(T));
-    std::string raw;
-    raw.resize(sizeof(uint32_t) + byte_count);
+    const uLongf uncompressed_size = static_cast<uLongf>(values.size() * sizeof(T));
 
-    std::memcpy(raw.data(), &byte_count, sizeof(uint32_t));
-    if (byte_count > 0) {
-        std::memcpy(raw.data() + sizeof(uint32_t),
-                    reinterpret_cast<const char*>(values.data()),
-                    byte_count);
+    uLongf compressed_size = compressBound(uncompressed_size);
+    std::vector<uint8_t> compressed(compressed_size);
+
+    if (compress2(compressed.data(), &compressed_size,
+                  reinterpret_cast<const Bytef*>(values.data()),
+                  uncompressed_size,
+                  Z_BEST_COMPRESSION) != Z_OK) {
+        throw std::runtime_error("zlib compression failed in vtk_binary_payload");
     }
+    compressed.resize(compressed_size);
 
-    return base64_encode(reinterpret_cast<const unsigned char*>(raw.data()), raw.size());
+    // VTK compressed header: 4 x uint32_t — base64-encoded independently
+    const uint32_t header[4] = {
+        1,                                          // number of blocks
+        static_cast<uint32_t>(uncompressed_size),   // uncompressed block size
+        static_cast<uint32_t>(uncompressed_size),   // last partial block size (same: 1 block)
+        static_cast<uint32_t>(compressed_size)      // compressed block size
+    };
+
+    // Encode header and data SEPARATELY, then concatenate — this is what VTK expects
+    std::string result = base64_encode(reinterpret_cast<const uint8_t*>(header), sizeof(header));
+    result            += base64_encode(compressed.data(), compressed_size);
+    return result;
 }
 
 }
@@ -70,7 +94,9 @@ void export_data(const particles_t& ptcls,
                 int time, 
                 const std::string& label,
                 const std::vector<std::string>& particle_fields,
-                const std::string& particle_export_format) {
+                const std::string& particle_export_format,
+                const std::vector<std::string>& grid_fields,
+                bool export_grid) {
     
     std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
     
@@ -136,7 +162,8 @@ void export_data(const particles_t& ptcls,
         std::ofstream outfile(filename);
 
         outfile << "<?xml version=\"1.0\"?>\n";
-        outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n";
+        // compressor attribute added for zlib compression
+        outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n";
         outfile << "  <PolyData>\n";
         outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
                 << "\" NumberOfVerts=\"" << ptcls.num_particles
@@ -219,10 +246,24 @@ void export_data(const particles_t& ptcls,
     }
     std::cout << "Exported particle data (" << particle_export_format << ") to " << filename << std::endl;
     
-    // Export grid data to VTS
-    std::string grid_filename = dataDir + "grid_" + time_label + ".vts";
-    ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars);
-    std::cout << "Exported grid data to " << grid_filename << std::endl;
+    // Export grid data to VTS (only when export_grid is true)
+    // empty grid_fields = geometry only; otherwise export the listed fields
+    if (export_grid) {
+        std::string grid_filename = dataDir + "grid_" + time_label + ".vts";
+        {
+            std::map<std::string, std::vector<double>> grid_vars_filtered;
+            for (const auto& name : grid_fields) {
+                auto it = grid_vars.find(name);
+                if (it != grid_vars.end()) {
+                    grid_vars_filtered[name] = it->second;
+                } else {
+                    std::cerr << "Warning: grid field '" << name << "' not found, skipping export." << std::endl;
+                }
+            }
+            ptcls.grid.vtk_export(grid_filename.c_str(), grid_vars_filtered);
+        }
+        std::cout << "Exported grid data to " << grid_filename << std::endl;
+    }
 }
 
 void export_boundary_vtp(const particles_t& ptcls,
@@ -241,7 +282,8 @@ void export_boundary_vtp(const particles_t& ptcls,
     }
 
     outfile << "<?xml version=\"1.0\"?>\n";
-    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n";
+    // compressor attribute added for zlib compression
+    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n";
     outfile << "  <PolyData>\n";
     outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
             << "\" NumberOfVerts=\"0\" NumberOfLines=\"" << boundary_edges.size()
@@ -329,6 +371,86 @@ void export_boundary_vtp(const particles_t& ptcls,
 
     outfile.close();
     std::cout << "Exported boundary data to " << filename << std::endl;
+}
+
+void export_threshold_vtp(const particles_t& ptcls,
+                          const std::vector<double>& field_values,
+                          const std::string& field_name,
+                          double threshold,
+                          const std::string& dataDir,
+                          int time,
+                          const std::string& label) {
+    // Collect indices of particles where field_values[ip] > threshold
+    std::vector<idx_t> active;
+    active.reserve(ptcls.num_particles);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        if (field_values[ip] > threshold) {
+            active.push_back(ip);
+        }
+    }
+
+    const std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
+    const std::string filename = dataDir + field_name + "_" + time_label + ".vtp";
+    std::ofstream outfile(filename);
+    if (!outfile.is_open()) {
+        std::cerr << "Warning: could not open " << filename << std::endl;
+        return;
+    }
+
+    const idx_t n = static_cast<idx_t>(active.size());
+
+    outfile << "<?xml version=\"1.0\"?>\n";
+    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n";
+    outfile << "  <PolyData>\n";
+    outfile << "    <Piece NumberOfPoints=\"" << n
+            << "\" NumberOfVerts=\"" << n
+            << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
+
+    // PointData: the thresholded scalar field
+    outfile << "      <PointData>\n";
+    {
+        std::vector<double> vals(n);
+        for (idx_t i = 0; i < n; ++i) vals[i] = field_values[active[i]];
+        outfile << "        <DataArray type=\"Float64\" Name=\"" << field_name << "\" format=\"binary\">" 
+                << vtk_binary_payload(vals) << "</DataArray>\n";
+    }
+    outfile << "      </PointData>\n";
+
+    // Points
+    outfile << "      <Points>\n";
+    {
+        std::vector<double> pts;
+        pts.reserve(n * 3);
+        for (idx_t i = 0; i < n; ++i) {
+            pts.push_back(ptcls.x[active[i]]);
+            pts.push_back(ptcls.y[active[i]]);
+            pts.push_back(0.0);
+        }
+        outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">" 
+                << vtk_binary_payload(pts) << "</DataArray>\n";
+    }
+    outfile << "      </Points>\n";
+
+    // Verts
+    outfile << "      <Verts>\n";
+    {
+        std::vector<int64_t> conn(n);
+        for (idx_t i = 0; i < n; ++i) conn[i] = static_cast<int64_t>(i);
+        outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">" 
+                << vtk_binary_payload(conn) << "</DataArray>\n";
+
+        std::vector<int64_t> offs(n);
+        for (idx_t i = 0; i < n; ++i) offs[i] = static_cast<int64_t>(i + 1);
+        outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">" 
+                << vtk_binary_payload(offs) << "</DataArray>\n";
+    }
+    outfile << "      </Verts>\n";
+
+    outfile << "    </Piece>\n";
+    outfile << "  </PolyData>\n";
+    outfile << "</VTKFile>\n";
+    outfile.close();
+    std::cout << "Exported " << field_name << " threshold VTP (" << n << " particles) to " << filename << std::endl;
 }
 
 // Stepper class implementation
