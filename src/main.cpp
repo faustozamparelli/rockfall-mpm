@@ -28,23 +28,23 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "eps_xx_p", "eps_yy_p", "gamma_xy_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 10000;
-    int n_ext_it = 1;
-    int n_int_it = 100;
-    int export_every_steps = 10;
+    int n_ext_it = 100;
+    int n_int_it = 5;
+    int export_every_steps = 1;
     int restart_every_steps = 10;
     double boundary_alpha = 10;
 
     double tol_ph = 1e-6;
     double tol_el = 1e-5;
 
-    int start_step = 0;
+    int start_step = 3150;
 };
 
 struct TimingBreakdown {
@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
 
     // 1f) Export initial conditions to paraview (time = start_step)
     export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export);
-    {
+    if (settings.is_phase_field) {
         const auto& ph = ptcls.dprops.at("ph_field_p");
         std::vector<double> damage(ptcls.num_particles);
         for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
@@ -499,7 +499,29 @@ int main(int argc, char** argv) {
                         break;
                     }
 
-                } 
+                    if (int_it == settings.n_int_it - 1) {
+                        std::cerr << "\n  ERROR: Elasticity internal loop did NOT converge after "
+                                  << settings.n_int_it << " iterations at global step " << current_step
+                                  << " (residual norm = " << std::scientific << std::setprecision(6)
+                                  << res_el_norm << ").\n"
+                                  << "  Saving emergency restart checkpoint and aborting.\n";
+
+                        const std::string emergency_file = settings.data_dir
+                            + "DATA_restart_step_" + std::to_string(current_step)
+                            + "_NO_CONVERGENCE.json";
+                        write_restart_checkpoint(emergency_file,
+                                                 ptcls,
+                                                 grid_vars,
+                                                 bc_info,
+                                                 jfile["grid_properties"],
+                                                 current_step);
+                        std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
+
+                        export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
+                        return 1;
+                    }
+
+                }
             } 
             const auto t_history_start = clock::now();
             EL_assembler.compute_History_Field(ptcls, settings.is_plane_stress);
@@ -577,7 +599,7 @@ int main(int argc, char** argv) {
             }
             export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, false);
             // Export damage (= 1 - ph_field) for particles above threshold
-            {
+            if (settings.is_phase_field) {
                 const auto& ph = ptcls.dprops.at("ph_field_p");
                 std::vector<double> damage(ptcls.num_particles);
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
