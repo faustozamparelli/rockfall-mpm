@@ -39,17 +39,25 @@ struct ParticleStrainState {
                     gxy(num_particles, 0.0) {}
 };
 
-            struct ParticleStressState {
-                std::vector<double> sxx;
-                std::vector<double> syy;
-                std::vector<double> sxy;
+struct ParticleStressState {
+        std::vector<double> sxx;
+        std::vector<double> syy;
+        std::vector<double> sxy;
 
-                ParticleStressState() = default;
-                explicit ParticleStressState(idx_t num_particles)
-                    : sxx(num_particles, 0.0),
-                        syy(num_particles, 0.0),
-                        sxy(num_particles, 0.0) {}
-            };
+        ParticleStressState() = default;
+        explicit ParticleStressState(idx_t num_particles)
+                : sxx(num_particles, 0.0),
+                     syy(num_particles, 0.0),
+                    sxy(num_particles, 0.0) {}
+};
+
+struct ParticleHistoryState {
+        std::vector<double> h;
+
+        ParticleHistoryState() = default;
+        explicit ParticleHistoryState(idx_t num_particles)
+                : h(num_particles, 0.0) {}
+};
 
 class ElasticityAssembler {
 private:
@@ -138,8 +146,9 @@ public:
         const ElasticityDOFMapping& dof_map);
         
     // Computes history field H for all particles
-    void compute_History_Field(
+    ParticleHistoryState compute_History_Field(
         particles_t& p,
+        ParticleStrainState& strain_state,
         bool is_plane_stress);
 
     std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(

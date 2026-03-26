@@ -66,7 +66,8 @@ void PhaseFieldAssembler::map_dof_vec_to_gridvar(
 Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
     const particles_t& p,
     const std::map<std::string, std::vector<double>>& grid_vars,
-    const PhaseFieldDOFMapping& dof_map
+    const PhaseFieldDOFMapping& dof_map,
+    const ParticleHistoryState* history_state
 ){
 
     std::vector<Eigen::Triplet<double>> mat_triplets;
@@ -80,7 +81,7 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
         double l0_p = p.dprops.at("ell0_p")[ip];     // Characteristic length scale for phase field
         
         double k_p = p.dprops.at("k_p")[ip];     // phase field parameter k
-        double H_p = p.dprops.at("H_p")[ip];     // history field H
+        double H_p = history_state ? history_state->h[ip] : p.dprops.at("H_p")[ip];  // history field H
         double Gc_p = p.dprops.at("Gc_p")[ip];   // critical energy release rate Gc
 
         double F_p;

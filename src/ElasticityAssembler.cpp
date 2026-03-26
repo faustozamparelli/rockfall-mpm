@@ -325,19 +325,23 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
 }
 
 // Function to compute history field H
-void ElasticityAssembler::compute_History_Field(
+ParticleHistoryState ElasticityAssembler::compute_History_Field(
     particles_t& p, 
+    ParticleStrainState& strain_state,
     bool is_plane_stress) {
     
     const auto& Young_p = p.dprops.at("Young_p");
     const auto& Poisson_p = p.dprops.at("Poisson_p");
     const auto& k_p = p.dprops.at("k_p");
     auto& H_p = p.dprops["H_p"];
-    const auto& eps_xx_p = p.dprops.at("eps_xx_p");
-    const auto& eps_yy_p = p.dprops.at("eps_yy_p");
-    const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
+
+    const auto& eps_xx_p = strain_state.exx;
+    const auto& eps_yy_p = strain_state.eyy;
+    const auto& gamma_xy_p = strain_state.gxy;
 
     std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
+    ParticleHistoryState history_state(p.num_particles);
+
     
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -398,14 +402,15 @@ void ElasticityAssembler::compute_History_Field(
         double trace_plus = eps_plus(0,0) + eps_plus(1,1);
         // assemble tensile elastic energy density
         double psi_el_plus=0.5*lambda*trace_plus*trace_plus + mu*trace2_plus;
+
         
         if (psi_el_plus > H){
-            H=psi_el_plus;
+            history_state.h[ip] = psi_el_plus;
+        } else {
+            history_state.h[ip] = H;
         }
-        // otherwise H remains unchanged
-        H_p[ip]=H;           
-
     }
+    return history_state;
 }
 
 

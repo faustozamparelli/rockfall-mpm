@@ -26,23 +26,23 @@ struct UserSettings {
     bool is_phase_field = true;
     bool is_elasticity = true;
     bool is_plane_stress = false;
-    bool enable_boundary_tracking = false;
+    bool enable_boundary_tracking = true;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "eps_xx_p", "eps_yy_p", "gamma_xy_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ph_field_p","ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "eps_xx_p", "eps_yy_p", "gamma_xy_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 5000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 20;
+    int export_every_steps = 1;
     int restart_every_steps = 20;
-    double boundary_alpha = 10;
+    double boundary_alpha = 3.0;
 
-    double tol_ph = 1e-6;
-    double tol_el = 1e-5;
+    double tol_ph = 1e-4;
+    double tol_el = 1e-6;
 
     int start_step = 0;
 };
@@ -276,6 +276,16 @@ int main(int argc, char** argv) {
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
 
+    // Open residual log files (append so restarts continue the same file)
+    const std::string res_el_file = settings.data_dir + "residuals_elasticity.csv";
+    const std::string res_ph_file = settings.data_dir + "residuals_phasefield.csv";
+    const bool res_el_is_new = !std::filesystem::exists(res_el_file);
+    const bool res_ph_is_new = !std::filesystem::exists(res_ph_file);
+    std::ofstream res_el_out(res_el_file, std::ios::app);
+    std::ofstream res_ph_out(res_ph_file, std::ios::app);
+    if (res_el_is_new) res_el_out << "step,ext_it,int_it,res_norm\n";
+    if (res_ph_is_new) res_ph_out << "step,ext_it,res_norm\n";
+
 
 
     /*========================================
@@ -362,7 +372,8 @@ int main(int argc, char** argv) {
         const auto t_ext_loop_start = clock::now();
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
             std::cout << BOLD << "  --- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
-            
+            ParticleHistoryState history_state(ptcls.num_particles);
+
             if (settings.is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
                 const auto t_pf_solve_start = clock::now();
@@ -385,17 +396,20 @@ int main(int argc, char** argv) {
                 ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
             
+        
             
              /*=========================================================
                 STEP 4: INTERNAL LOOP: fixed point for elasticity
               ==========================================================*/
-            if (settings.is_elasticity) {
+            // initialize strain and stress states
+                ParticleStrainState strain_state(ptcls.num_particles);
+                ParticleStressState stress_state(ptcls.num_particles);
+              if (settings.is_elasticity) {
                 
                 // 4a) Initialize displacement vector
                 Eigen::VectorXd  Du(EL_system_size);
                 Du.setZero();
-                ParticleStrainState strain_state(ptcls.num_particles);
-                ParticleStressState stress_state(ptcls.num_particles);
+                
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 const auto t_penalty0_start = clock::now();
@@ -469,6 +483,10 @@ int main(int argc, char** argv) {
                               << res_el_norm
                               << std::defaultfloat << "\n\n";
 
+                    res_el_out << current_step << "," << ext_it << "," << int_it << ","
+                               << std::scientific << std::setprecision(10) << res_el_norm << "\n";
+                    res_el_out.flush();
+
                     const auto t_inner_end = clock::now();
                     const double t_inner_s = sec(t_inner_end - t_inner_start).count();
                     step_timing.add("elasticity_inner_iteration_total", t_inner_s);
@@ -476,25 +494,6 @@ int main(int argc, char** argv) {
                               << t_inner_s << "\n\n";
 
                     if (res_el_norm < settings.tol_el) {
-                        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                            ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
-                            ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
-                            ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
-
-                            ptcls.dprops["sigma_xx_p"][ip] = stress_state.sxx[ip];
-                            ptcls.dprops["sigma_yy_p"][ip] = stress_state.syy[ip];
-                            ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
-                        }
-
-                        EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_x_g", 0, EL_dof_map);
-                        EL_assembler.map_dof_vec_to_gridvar(f_ext_penalty, grid_vars, "f_ext_penalty_y_g", 1, EL_dof_map);
-                        EL_assembler.map_dof_vec_to_gridvar(f_int_penalty, grid_vars, "f_int_penalty_x_g", 0, EL_dof_map);
-                        EL_assembler.map_dof_vec_to_gridvar(f_int_penalty, grid_vars, "f_int_penalty_y_g", 1, EL_dof_map);
-
-                        ptcls.g2p(grid_vars,
-                                  {"f_ext_penalty_x_g", "f_ext_penalty_y_g", "f_int_penalty_x_g", "f_int_penalty_y_g"},
-                                  {"f_ext_penalty_x_p", "f_ext_penalty_y_p", "f_int_penalty_x_p", "f_int_penalty_y_p"});
-
                         std::cout << "    Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
                         break;
                     }
@@ -524,14 +523,14 @@ int main(int argc, char** argv) {
                 }
             } 
             const auto t_history_start = clock::now();
-            EL_assembler.compute_History_Field(ptcls, settings.is_plane_stress);
+            history_state = EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress);
             add_timing("history_field_update", t_history_start);
 
             Eigen::VectorXd res_ph;
             if (settings.is_phase_field) {
                 // compute the phase-field residual
                  const auto t_pf_res_start = clock::now();
-                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
+                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state);
                  res_ph = K_ph * c - f_ph;
                  add_timing("phasefield_residual_eval", t_pf_res_start);
             } else { 
@@ -543,8 +542,24 @@ int main(int argc, char** argv) {
                       << std::scientific << std::setprecision(6)
                       << res_ph_norm
                       << std::defaultfloat << std::endl;
+
+            res_ph_out << current_step << "," << ext_it << ","
+                       << std::scientific << std::setprecision(10) << res_ph_norm << "\n";
+            res_ph_out.flush();
             if (res_ph_norm < settings.tol_ph) {
                 std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
+                // committing to dprops all the changes 
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                            ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
+                            ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
+                            ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
+
+                            ptcls.dprops["sigma_xx_p"][ip] = stress_state.sxx[ip];
+                            ptcls.dprops["sigma_yy_p"][ip] = stress_state.syy[ip];
+                            ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
+
+                            ptcls.dprops["H_p"][ip] = history_state.h[ip];
+                        }                
                 break;
             }            
         }

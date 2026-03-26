@@ -7,6 +7,7 @@
 #include <Eigen/Sparse>
 #include "particles.h"
 #include "DofMapping.h"
+#include "ElasticityAssembler.h"
 
 using idx_t = dof::idx_t;
 using PhaseFieldDOFMapping = dof::ScalarDOFMapping;
@@ -35,7 +36,8 @@ public:
     Eigen::SparseMatrix<double> assemble_matrix(
         const particles_t& p,
         const std::map<std::string, std::vector<double>>& grid_vars,
-        const PhaseFieldDOFMapping& dof_map
+        const PhaseFieldDOFMapping& dof_map,
+        const ParticleHistoryState* history_state = nullptr
     );
 
 
