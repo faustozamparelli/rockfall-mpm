@@ -34,7 +34,7 @@ struct UserSettings {
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 10000;
+    int n_time_it = 5000;
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 20;
