@@ -36,15 +36,15 @@ struct UserSettings {
 
     int n_time_it = 10000;
     int n_ext_it = 100;
-    int n_int_it = 5;
-    int export_every_steps = 1;
-    int restart_every_steps = 10;
+    int n_int_it = 100;
+    int export_every_steps = 20;
+    int restart_every_steps = 20;
     double boundary_alpha = 10;
 
     double tol_ph = 1e-6;
     double tol_el = 1e-5;
 
-    int start_step = 3150;
+    int start_step = 0;
 };
 
 struct TimingBreakdown {
@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
         std::vector<double> damage(ptcls.num_particles);
         for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
             damage[ip] = 1.0 - ph[ip];
-        export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, settings.start_step, "time");
+        export_threshold_vtp(ptcls, damage, "damage", 1e-2, settings.data_dir, settings.start_step, "time");
     }
     if (settings.enable_boundary_tracking) {
         export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
@@ -604,7 +604,7 @@ int main(int argc, char** argv) {
                 std::vector<double> damage(ptcls.num_particles);
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
                     damage[ip] = 1.0 - ph[ip];
-                export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, current_step, "time");
+                export_threshold_vtp(ptcls, damage, "damage", 1e-2, settings.data_dir, current_step, "time");
             }
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
