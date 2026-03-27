@@ -161,10 +161,28 @@ fi
 
 cd build || exit 1
 
-# Configure with CMake (only if needed)
 if [ ! -f "CMakeCache.txt" ]; then
     echo "Configuring with CMake..."
-    cmake .. -DCMAKE_BUILD_TYPE=Release
+    
+    # Detect compiler
+    if command -v g++ &>/dev/null; then
+        CXX_COMPILER="g++"
+    elif command -v clang++ &>/dev/null; then
+        CXX_COMPILER="clang++"
+    fi
+
+    # Base flags (work on both GCC and Clang)
+    PERF_FLAGS="-O3 -march=native -funroll-loops -ffast-math -DNDEBUG"
+
+    # GCC-specific extras
+    if [[ "${CXX_COMPILER}" == "g++"  ]]; then
+        PERF_FLAGS="${PERF_FLAGS} -ftree-vectorize -fomit-frame-pointer"
+    fi
+
+    cmake .. \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_COMPILER="${CXX_COMPILER}" \
+        -DCMAKE_CXX_FLAGS="${PERF_FLAGS}"
 fi
 
 # Incremental build (only compiles changed files)
