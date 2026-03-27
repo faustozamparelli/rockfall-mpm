@@ -164,7 +164,7 @@ cd build || exit 1
 # Configure with CMake (only if needed)
 if [ ! -f "CMakeCache.txt" ]; then
     echo "Configuring with CMake..."
-    cmake .. -DCMAKE_BUILD_TYPE=Debug
+    cmake .. -DCMAKE_BUILD_TYPE=Release
 fi
 
 # Incremental build (only compiles changed files)

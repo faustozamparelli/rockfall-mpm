@@ -26,18 +26,18 @@ struct UserSettings {
     bool is_phase_field = true;
     bool is_elasticity = true;
     bool is_plane_stress = false;
-    bool enable_boundary_tracking = true;
+    bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ph_field_p","ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "eps_xx_p", "eps_yy_p", "gamma_xy_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y"};
     std::vector<std::string> grid_fields_to_export = {};
 
-    std::string data_dir = "../data/Test00_square_gravity_and_compression/";
+    std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 5000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 1;
+    int export_every_steps = 20;
     int restart_every_steps = 20;
     double boundary_alpha = 3.0;
 
@@ -102,7 +102,7 @@ static void write_restart_checkpoint(const std::string& filename,
     if (!outbuf.is_open()) {
         throw std::runtime_error("Could not open restart checkpoint file for writing: " + filename);
     }
-    outbuf << out.dump();
+    outbuf << std::setprecision(17) << out.dump();
 }
 
 int main(int argc, char** argv) {
