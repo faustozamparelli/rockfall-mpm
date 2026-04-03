@@ -34,15 +34,15 @@ struct UserSettings {
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 5000;
+    int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 20;
     int restart_every_steps = 20;
     double boundary_alpha = 3.0;
 
-    double tol_ph = 1e-7;
-    double tol_el = 2e-6;
+    double tol_ph = 1e-6;
+    double tol_el = 1e-5;
 
     int start_step = 0;
 };
@@ -271,8 +271,6 @@ int main(int argc, char** argv) {
     LinearSolver linear_solver;
 
     Eigen::VectorXd F_ext;
-    std::vector<LoadPathPoint> load_path_history =
-        import_load_path_diagram(settings.data_dir + "load_path_diagram.csv");
 
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
@@ -457,14 +455,6 @@ int main(int argc, char** argv) {
                     // 4h) Compute internal force increment from particle stresses
                     auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
                     
-                    /*ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
-                    // F_load = sum of f_int_y on particles with active weak BC in y (weak_bc_y * weak_bc_y_val > 0)
-                    F_load = 0.0;
-                    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                        if (ptcls.iprops.at("weak_bc_y")[ip] * ptcls.dprops.at("weak_bc_y_val")[ip] > 0.0) {
-                            F_load += ptcls.dprops.at("f_int_y_p")[ip];
-                        }
-                    }*/
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
                     res_u = (F_ext - F_ext_0) - DF_int;
@@ -520,12 +510,11 @@ int main(int argc, char** argv) {
                                                  current_step);
                         std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
 
-                        export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
                         return 1;
                     }
 
                 }
-            } 
+            }
             const auto t_history_start = clock::now();
             history_state = EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress);
             add_timing("history_field_update", t_history_start);
@@ -568,27 +557,35 @@ int main(int argc, char** argv) {
             }            
         }
         add_timing("external_loop_total", t_ext_loop_start);
-        
+
         // Grid to particles: displacement at particles
         const auto t_g2p_du_start = clock::now();
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
 
-        
         ptcls.dprops["Dux_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
-        // Save load path: step and F_load to CSV
+        // Save load path: step, F_load = ∫ σ_yy dV
         const auto t_loadpath_total_start = clock::now();
         {
+            const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
+            const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
+            const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
+            const auto& V_p       = ptcls.dprops.at("V_p");
+            F_load = 0.0;
+            ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
+                if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0)
+                    F_load += ptcls.dprops.at("f_int_y_p")[ip];
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
             std::ofstream lp_out(lp_file, std::ios::app);
-            if (write_header) {
+            if (write_header)
                 lp_out << "step,F_load\n";
-            }
-            lp_out << current_step << "," << std::scientific << std::setprecision(10) << F_load << "\n";
+            lp_out << current_step << ","
+                   << std::scientific << std::setprecision(10) << F_load << "\n";
         }
         add_timing("load_path_total", t_loadpath_total_start);
 
@@ -681,7 +678,5 @@ int main(int argc, char** argv) {
         
     } // End time loop
 
-    export_load_path_diagram(load_path_history, settings.data_dir + "load_path_diagram.csv");
-    
     return 0;
 }
