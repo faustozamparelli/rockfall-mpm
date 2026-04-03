@@ -41,8 +41,8 @@ struct UserSettings {
     int restart_every_steps = 20;
     double boundary_alpha = 3.0;
 
-    double tol_ph = 1e-4;
-    double tol_el = 1e-6;
+    double tol_ph = 1e-7;
+    double tol_el = 2e-6;
 
     int start_step = 0;
 };
@@ -233,6 +233,7 @@ int main(int argc, char** argv) {
 
     // 1b) Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
+
     // 1c) Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
 
@@ -269,7 +270,7 @@ int main(int argc, char** argv) {
     PhaseFieldAssembler PF_assembler;
     LinearSolver linear_solver;
 
-    Eigen::VectorXd f_ext;
+    Eigen::VectorXd F_ext;
     std::vector<LoadPathPoint> load_path_history =
         import_load_path_diagram(settings.data_dir + "load_path_diagram.csv");
 
@@ -327,11 +328,11 @@ int main(int argc, char** argv) {
         add_timing("dof_mapping_phasefield", t_dof_pf_start);
 
         // 2e) Before cleaning the grid vars, compute external forces at beginning of time step
-        Eigen::VectorXd f_ext_ref(EL_system_size); 
+        Eigen::VectorXd F_ext_0(EL_system_size); 
         if (current_step == 1) {
-            f_ext_ref=Eigen::VectorXd::Zero(EL_system_size);
+            F_ext_0 = Eigen::VectorXd::Zero(EL_system_size);
          } else {
-            f_ext_ref=EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
+            F_ext_0 = EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
                     EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, EL_dof_map);
          }
 
@@ -341,27 +342,28 @@ int main(int argc, char** argv) {
         }
 
          //external forces for current time step
-        const auto t_fext_start = clock::now();
-        f_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map);
-        add_timing("external_force_assembly", t_fext_start);
-        // increment of external forces (residual) -  non zero only in the degrees of freedom
-        Eigen::VectorXd res_u = f_ext-f_ext_ref;
-        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
-         /*=========================================================
+        F_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map);
+        // increment of external forces  -  non zero only in the degrees of freedom
+        Eigen::VectorXd DF_ext = F_ext - F_ext_0;
+        DF_ext.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
+
+        Eigen::VectorXd res_u = DF_ext; // initialize residual with external force increment (will be updated with internal forces in the loop)
+     
+        /*=========================================================
                 STEP 3: EXTERNAL LOOP: fixed point for phase field
           ==========================================================*/
 
         int max_ext_it = settings.is_phase_field ? settings.n_ext_it : 1;
         Eigen::SparseMatrix<double> K_ph;
         Eigen::VectorXd c;
-        Eigen::VectorXd f_ph;
+        Eigen::VectorXd F_ph;
         double F_load = 0.0;
 
         if (settings.is_phase_field) {
             const auto t_pf_assembly_start = clock::now();
-            // 3a) Assemble phase field right-hand side vector and map to Eigen vector
+            // 3a) Assemble phase field right-hand side vector 
             ptcls.p2g(grid_vars, {"V_p"}, {"f_ph_g"});
-            f_ph = PF_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ph_g", PF_dof_map);
+            F_ph = PF_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ph_g", PF_dof_map);
 
             // 3b) Assemble phase field stiffness matrix
             K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
@@ -377,7 +379,7 @@ int main(int argc, char** argv) {
             if (settings.is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
                 const auto t_pf_solve_start = clock::now();
-                c = linear_solver.solve(K_ph, f_ph,"Phase Field Problem", current_step, settings.data_dir);
+                c = linear_solver.solve(K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
 
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
@@ -412,12 +414,10 @@ int main(int argc, char** argv) {
                 
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                const auto t_penalty0_start = clock::now();
-                auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
                     ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
                     : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
-                add_timing("penalty_assembly", t_penalty0_start);
-                res_u += (f_ext_penalty - f_int_penalty);
+                res_u += (F_ext_penalty - F_int_penalty);
 
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
                     std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
@@ -431,14 +431,14 @@ int main(int argc, char** argv) {
                     
                     // 4c) Assemble stiffness matrix
                     const auto t_k_start = clock::now();
-                    auto K_global = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
+                    auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
                     add_timing("elasticity_stiffness_assembly", t_k_start);
                     
-                    K_global += K_penalty;
+                    K_el += K_penalty;
                     
                     // 4d) Solve linear system K * du = res_u
                     const auto t_el_solve_start = clock::now();
-                    Eigen::VectorXd du = linear_solver.solve(K_global, res_u,"Elasticity Problem", current_step, settings.data_dir);
+                    Eigen::VectorXd du = linear_solver.solve(K_el, res_u,"Elasticity Problem", current_step, settings.data_dir);
                     add_timing("elasticity_linear_solve", t_el_solve_start);
 
                     // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
@@ -447,23 +447,27 @@ int main(int argc, char** argv) {
                     
                     // 4f) Compute strain state from displacement increment
                     strain_state= EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices);
-                    
+
+                    // 4f.1) Recompute constitutive matrices with updated strain state
+                    D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress);
+
                     // 4g) Compute stress state from strain state
                     stress_state = EL_assembler.compute_stress(ptcls, strain_state, D_matrices);
                     
                     // 4h) Compute internal force increment from particle stresses
-                    auto f_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
-                    ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
+                    auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+                    
+                    /*ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
                     // F_load = sum of f_int_y on particles with active weak BC in y (weak_bc_y * weak_bc_y_val > 0)
                     F_load = 0.0;
                     for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                         if (ptcls.iprops.at("weak_bc_y")[ip] * ptcls.dprops.at("weak_bc_y_val")[ip] > 0.0) {
                             F_load += ptcls.dprops.at("f_int_y_p")[ip];
                         }
-                    }
+                    }*/
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                    res_u = (f_ext - f_ext_ref) - f_int;
+                    res_u = (F_ext - F_ext_0) - DF_int;
                     // Set Dirichlet nodes residual to zero
                     res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
@@ -531,7 +535,7 @@ int main(int argc, char** argv) {
                 // compute the phase-field residual
                  const auto t_pf_res_start = clock::now();
                  K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state);
-                 res_ph = K_ph * c - f_ph;
+                 res_ph = K_ph * c - F_ph;
                  add_timing("phasefield_residual_eval", t_pf_res_start);
             } else { 
                 res_ph = Eigen::VectorXd::Zero(PF_dof_map.total_size);
@@ -629,6 +633,7 @@ int main(int argc, char** argv) {
         const auto t_io_restart_step_start = clock::now();
         const bool save_restart_now = ((current_step - settings.start_step) % settings.restart_every_steps == 0);
         if (save_restart_now) {
+            // Save restart file for current step
             const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
             write_restart_checkpoint(current_restart_step_file,
                                      ptcls,
@@ -637,16 +642,15 @@ int main(int argc, char** argv) {
                                      jfile["grid_properties"],
                                      current_step);
 
-            // Keep only latest scheduled restart file to limit disk usage
-            const int previous_restart_step = current_step - settings.restart_every_steps;
-            if (previous_restart_step >= settings.start_step + settings.restart_every_steps) {
-                const std::string previous_restart_step_file =
-                    settings.data_dir + "DATA_restart_step_" + std::to_string(previous_restart_step) + ".json";
+            // Delete the restart file from two cycles ago (if it exists)
+            const int two_cycles_ago = current_step - 2 * settings.restart_every_steps;
+            if (two_cycles_ago >= settings.start_step) {
+                const std::string old_restart_file = settings.data_dir + "DATA_restart_step_" + std::to_string(two_cycles_ago) + ".json";
                 std::error_code remove_ec;
-                std::filesystem::remove(previous_restart_step_file, remove_ec);
+                std::filesystem::remove(old_restart_file, remove_ec);
                 if (remove_ec) {
                     std::cerr << "  Warning: could not remove old restart file "
-                              << previous_restart_step_file
+                              << old_restart_file
                               << " (" << remove_ec.message() << ")"
                               << std::endl;
                 }

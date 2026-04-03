@@ -250,6 +250,8 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
             //define Macaulay brackets
             auto macaulay = [](double x) { return std::max(0.0, x); };
 
+            // define Heaviside function
+            auto heaviside = [](double x) { return x > 0.0 ? 1.0 : 0.0; };
             // compute N1=v1*v1^T and N2=v2*v2^T
             Eigen::Matrix2d N1 = v1 * v1.transpose();
             Eigen::Matrix2d N2 = v2 * v2.transpose();
@@ -265,7 +267,7 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
                 if (lambda1>0){
                     Pplus(0,0) = 1.0;
                     Pplus(1,1) = 1.0;
-                    Pplus(2,2) = 1.0;
+                    Pplus(2,2) = 0.5; // factor of 0.5 for engineering shear strain convention
                 }
             } 
             else {
@@ -282,15 +284,15 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
                 N1_M3 = (0.5*N1(0,1)+0.5*N1(1,0));
                 N2_M3 = (0.5*N2(0,1)+0.5*N2(1,0)); 
 
-                double alpha = 2*(macaulay(lambda1)+macaulay(lambda2))/(lambda1-lambda2);
+                double alpha = 2*(macaulay(lambda1)-macaulay(lambda2))/(lambda1-lambda2);
 
                 Eigen::Matrix2d Y1, Y2, Y3;
                 // projection of first Voigt basis matrix M1=[1 0; 0 0]
-                Y1=(macaulay(lambda1)*N1_M1)*N1 + (macaulay(lambda2)*N2_M1)*N2+alpha*S_M1*S;
+                Y1=(heaviside(lambda1)*N1_M1)*N1 + (heaviside(lambda2)*N2_M1)*N2+alpha*S_M1*S;
                 // projection of second Voigt basis matrix M2=[0 0; 0 1]
-                Y2=(macaulay(lambda1)*N1_M2)*N1 + (macaulay(lambda2)*N2_M2)*N2+alpha*S_M2*S;
+                Y2=(heaviside(lambda1)*N1_M2)*N1 + (heaviside(lambda2)*N2_M2)*N2+alpha*S_M2*S;
                 // projection of third Voigt basis matrix M3=[0 0.5; 0.5 0]
-                Y3=(macaulay(lambda1)*N1_M3)*N1 + (macaulay(lambda2)*N2_M3)*N2+alpha*S_M3*S;
+                Y3=(heaviside(lambda1)*N1_M3)*N1 + (heaviside(lambda2)*N2_M3)*N2+alpha*S_M3*S;
 
 
                 //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
@@ -304,12 +306,13 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
             K.setZero();
             K(0,0)=1.0; K(0,1)=1.0; K(1,0)=1.0; K(1,1)=1.0;
 
-            Eigen::Matrix3d I;
-            I.setZero(); I(0,0)=1.0; I(1,1)=1.0; I(2,2)=1.0;   
+            Eigen::Matrix3d I_eng; // identity in engineering strain space
+            I_eng.setZero();
+            I_eng(0,0)=1.0; I_eng(1,1)=1.0; I_eng(2,2)=0.5;   
         
             Eigen::Matrix3d Dpos, Dneg;
-            Dpos = lambda * macaulay(trace) * K + 2.0 * mu * Pplus;
-            Dneg = lambda * (trace-macaulay(trace)) * K + 2.0 * mu * (I - Pplus);
+            Dpos = lambda * heaviside(trace) * K + 2.0 * mu * Pplus;
+            Dneg = lambda * (1.0 - heaviside(trace)) * K + 2.0 * mu * (I_eng - Pplus);
 
             D = g*Dpos + Dneg; // Degraded constitutive matrix
         }
@@ -339,7 +342,6 @@ ParticleHistoryState ElasticityAssembler::compute_History_Field(
     const auto& eps_yy_p = strain_state.eyy;
     const auto& gamma_xy_p = strain_state.gxy;
 
-    std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
     ParticleHistoryState history_state(p.num_particles);
 
     
