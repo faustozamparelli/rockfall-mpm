@@ -24,7 +24,8 @@ gauss_points = 2;          % Gauss points in 1D formula
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
-BOUNDARY_W = struct('set_top_y',true, 'value_top_y', 1e-6,...
+BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 0,...
+    'set_top_y',true, 'value_top_y', 1e-6,...
     'fix_bottom_x',true, 'fix_bottom_y',true, ...
     'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
     'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
@@ -134,6 +135,11 @@ weak_bc_y = int64(zeros(NP,1));
 weak_bc_x_val=zeros(NP,2);
 weak_bc_y_val=zeros(NP,2);
 
+if BOUNDARY_W.set_top_x
+    weak_bc_x(mat_points(:,2)==max(mat_points(:,2)))=int64(1);
+    weak_bc_x_val(mat_points(:,2)==max(mat_points(:,2)),1)=BOUNDARY_W.value_top_x;
+    weak_bc_x_val(mat_points(:,2)==max(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+end
 
 if BOUNDARY_W.set_top_y
     weak_bc_y(mat_points(:,2)==max(mat_points(:,2)))=int64(1);
