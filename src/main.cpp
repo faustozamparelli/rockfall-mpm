@@ -406,10 +406,10 @@ int main(int argc, char** argv) {
                 ParticleStressState stress_state(ptcls.num_particles);
               if (settings.is_elasticity) {
                 
-                // 4a) Initialize displacement vector
+                // 4a) Initialize displacement vector and reset residual
                 Eigen::VectorXd  Du(EL_system_size);
                 Du.setZero();
-                
+                res_u = DF_ext;
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
@@ -567,18 +567,28 @@ int main(int argc, char** argv) {
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
-        // Save load path: step, F_load = ∫ σ_yy dV
+        // Save load path: step, F_load = Σ σ_yy * V_p (total stress resultant over loaded BC particles)
         const auto t_loadpath_total_start = clock::now();
         {
             const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
             const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
             const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
+            const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p       = ptcls.dprops.at("V_p");
             F_load = 0.0;
-            ptcls.g2p(grid_vars, {"f_int_x_g", "f_int_y_g"},{"f_int_x_p", "f_int_y_p"});
-            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
-                if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0)
-                    F_load += ptcls.dprops.at("f_int_y_p")[ip];
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
+                    // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
+                    double nx, ny;
+                    if (settings.enable_boundary_tracking) {
+                        nx = boundary_normals_per_particle[ip][0];
+                        ny = boundary_normals_per_particle[ip][1];
+                    } else {
+                        nx = 0.0; ny = 1.0; // default: loaded top face
+                    }
+                    F_load += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
+                }
+            }
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
             std::ofstream lp_out(lp_file, std::ios::app);

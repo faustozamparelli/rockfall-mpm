@@ -982,8 +982,12 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
             vals_y.reserve(4);
         
             for (int inode = 0; inode < 4; ++inode) {
-                idx_t global_node = icell.gt(inode);   
+                idx_t global_node = icell.gt(inode);
                 double N_i = icell.shp(x_p, y_p, inode);
+
+                // Inactive node: pivot == 0 in both directions (x and y are always
+                // activated together), so there is no DOF to contribute to.
+                if (dof_map.pivot.x[global_node] == 0) continue;
 
                 if (isweak_bc_x[pid] == 1) {
                     auto dof_id = grid_to_dof_mapping(global_node,0, dof_map);
@@ -994,8 +998,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                     auto dof_id = grid_to_dof_mapping(global_node,1, dof_map);
                     dof_ids_y.push_back(dof_id);
                     vals_y.push_back(N_i);
-
-                }       
+                }
             }
 
             if (isweak_bc_x[pid] == 1) {
