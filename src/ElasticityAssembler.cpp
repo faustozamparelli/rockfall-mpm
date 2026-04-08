@@ -6,7 +6,6 @@
 #include <algorithm> 
 #include <map>
 #include <tuple>  
-#include <unordered_map>
 #include <cstdint>
 #include <chrono>
 #include <iomanip>
@@ -175,10 +174,11 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
 }
 
 // Function to compute constitutive matrices for all particles
-std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
-    particles_t& p, 
+void ElasticityAssembler::compute_constitutive_matrices(
+    particles_t& p,
     const ParticleStrainState* strain_state,
-    bool is_plane_stress) {
+    bool is_plane_stress,
+    std::vector<Eigen::Matrix3d>& D_matrices) {
     using clock = std::chrono::steady_clock;
     using sec = std::chrono::duration<double>;
     const auto t_start = clock::now();
@@ -191,8 +191,8 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
     
-    std::vector<Eigen::Matrix3d> D_matrices(p.num_particles);
-    
+    D_matrices.resize(p.num_particles);
+
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         double E = Young_p[ip];   // Young's modulus
@@ -323,15 +323,14 @@ std::vector<Eigen::Matrix3d> ElasticityAssembler::compute_constitutive_matrices(
     const auto t_end = clock::now();
     const double t_ms = sec(t_end - t_start).count();
     std::cout << "      D-matrices assembly [s]: " << std::fixed << std::setprecision(3) << t_ms << "\n";
-        
-    return D_matrices;
 }
 
 // Function to compute history field H
-ParticleHistoryState ElasticityAssembler::compute_History_Field(
-    particles_t& p, 
+void ElasticityAssembler::compute_History_Field(
+    particles_t& p,
     ParticleStrainState& strain_state,
-    bool is_plane_stress) {
+    bool is_plane_stress,
+    ParticleHistoryState& history_state) {
     
     const auto& Young_p = p.dprops.at("Young_p");
     const auto& Poisson_p = p.dprops.at("Poisson_p");
@@ -342,9 +341,8 @@ ParticleHistoryState ElasticityAssembler::compute_History_Field(
     const auto& eps_yy_p = strain_state.eyy;
     const auto& gamma_xy_p = strain_state.gxy;
 
-    ParticleHistoryState history_state(p.num_particles);
+    history_state.h.resize(p.num_particles);
 
-    
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         double E = Young_p[ip];   // Young's modulus
@@ -410,7 +408,6 @@ ParticleHistoryState ElasticityAssembler::compute_History_Field(
             history_state.h[ip] = H;
         }
     }
-    return history_state;
 }
 
 
@@ -582,15 +579,11 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     const auto t_total_start = clock::now();
     const auto& V_p = p.dprops.at("V_p");
     
-    idx_t num_nodes = p.grid.num_global_nodes();
-    
-    std::unordered_map<std::uint64_t, double> coeff_accumulator;
-    coeff_accumulator.reserve(p.num_particles * 64);
-    const std::uint64_t ncols_u64 = static_cast<std::uint64_t>(dof_map.total_size);
+    std::vector<Eigen::Triplet<double>> mat_triplets;
+    mat_triplets.reserve(p.num_particles * 64);
 
     auto add_coeff = [&](idx_t row, idx_t col, double value) {
-        const std::uint64_t key = static_cast<std::uint64_t>(row) * ncols_u64 + static_cast<std::uint64_t>(col);
-        coeff_accumulator[key] += value;
+        mat_triplets.emplace_back(row, col, value);
     };
 
     // Step 3: Add stiffness contributions for active nodes only
@@ -719,14 +712,6 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 }
     const auto t_dirichlet_end = clock::now();
 
-    std::vector<Eigen::Triplet<double>> mat_triplets;
-    mat_triplets.reserve(coeff_accumulator.size());
-    for (const auto& [key, value] : coeff_accumulator) {
-        const idx_t row = static_cast<idx_t>(key / ncols_u64);
-        const idx_t col = static_cast<idx_t>(key % ncols_u64);
-        mat_triplets.emplace_back(row, col, value);
-    }
-    
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(dof_map.total_size, dof_map.total_size);
     const auto t_sparse_build_start = clock::now();
@@ -750,12 +735,15 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 }
 
 // Function to compute stress from strain state and return particle stress state
-ParticleStressState ElasticityAssembler::compute_stress(
+void ElasticityAssembler::compute_stress(
     particles_t& p,
     const ParticleStrainState& strain_state,
-    const std::vector<Eigen::Matrix3d>& D_matrices) {
+    const std::vector<Eigen::Matrix3d>& D_matrices,
+    ParticleStressState& stress_state) {
 
-    ParticleStressState stress_state(p.num_particles);
+    stress_state.sxx.resize(p.num_particles);
+    stress_state.syy.resize(p.num_particles);
+    stress_state.sxy.resize(p.num_particles);
     
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -771,8 +759,6 @@ ParticleStressState ElasticityAssembler::compute_stress(
         stress_state.syy[ip] = sigma(1);
         stress_state.sxy[ip] = sigma(2);
     }
-
-    return stress_state;
 }
 
 // Function to increment displacement and store it in grid_vars
@@ -796,17 +782,20 @@ Eigen::VectorXd ElasticityAssembler::increment_displacement(
 }
 
 // Function to compute strains from displacement and return particle strain state
-ParticleStrainState ElasticityAssembler::compute_strain(
+void ElasticityAssembler::compute_strain(
     const std::map<std::string, std::vector<double>>& grid_vars,
     particles_t& p,
-    const particle_Bmatrices& particle_Bmatrices) {
+    const particle_Bmatrices& particle_Bmatrices,
+    ParticleStrainState& strain_state) {
 
     const auto& Dux = grid_vars.at("Dux");
     const auto& Duy = grid_vars.at("Duy");
     const auto& eps_xx_p = p.dprops.at("eps_xx_p");
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
-    ParticleStrainState strain_state(p.num_particles);
+    strain_state.exx.resize(p.num_particles);
+    strain_state.eyy.resize(p.num_particles);
+    strain_state.gxy.resize(p.num_particles);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -828,8 +817,6 @@ ParticleStrainState ElasticityAssembler::compute_strain(
         strain_state.eyy[ip] = eps_yy_p[ip] + Dstrain(1);
         strain_state.gxy[ip] = gamma_xy_p[ip] + Dstrain(2);
     }
-
-    return strain_state;
 }
 
 // Function to compute internal force increment from particle stresses

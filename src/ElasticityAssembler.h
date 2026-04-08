@@ -107,9 +107,10 @@ public:
         const ElasticityDOFMapping& dof_map);
 
     // Computes constitutive matrices for all particles
-    std::vector<Eigen::Matrix3d> compute_constitutive_matrices(particles_t& p, 
-                                                               const ParticleStrainState* strain_state,
-                                                               bool is_plane_stress = true);
+    void compute_constitutive_matrices(particles_t& p,
+                                       const ParticleStrainState* strain_state,
+                                       bool is_plane_stress,
+                                       std::vector<Eigen::Matrix3d>& D_matrices);
 
     // Assembles the global stiffness matrix using DOF mapping
     Eigen::SparseMatrix<double> assemble_global_stiffness_matrix(
@@ -125,17 +126,19 @@ public:
         std::map<std::string, std::vector<double>>& grid_vars,
         const ElasticityDOFMapping& dof_map);
 
-    // Computes strains from displacement and returns particle strain values
-    ParticleStrainState compute_strain(
+    // Computes strains from displacement and fills strain_state in place
+    void compute_strain(
         const std::map<std::string, std::vector<double>>& grid_vars,
         particles_t& p,
-        const particle_Bmatrices& particle_Bmatrices);
+        const particle_Bmatrices& particle_Bmatrices,
+        ParticleStrainState& strain_state);
 
-    // Computes stress from provided strain state and returns particle stress values
-    ParticleStressState compute_stress(
+    // Computes stress from provided strain state and fills stress_state in place
+    void compute_stress(
         particles_t& p,
         const ParticleStrainState& strain_state,
-        const std::vector<Eigen::Matrix3d>& D_matrices);
+        const std::vector<Eigen::Matrix3d>& D_matrices,
+        ParticleStressState& stress_state);
 
     // Computes internal force increment from stress_state and reference sigma_p in ptcls.dprops
     Eigen::VectorXd compute_internal_forces(
@@ -145,11 +148,12 @@ public:
         std::map<std::string, std::vector<double>>& grid_vars,
         const ElasticityDOFMapping& dof_map);
         
-    // Computes history field H for all particles
-    ParticleHistoryState compute_History_Field(
+    // Computes history field H for all particles and fills history_state in place
+    void compute_History_Field(
         particles_t& p,
         ParticleStrainState& strain_state,
-        bool is_plane_stress);
+        bool is_plane_stress,
+        ParticleHistoryState& history_state);
 
     std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(
         particles_t& p,

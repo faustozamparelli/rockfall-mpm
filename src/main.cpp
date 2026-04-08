@@ -31,13 +31,13 @@ struct UserSettings {
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/kakouris_2/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 100;
+    int export_every_steps = 10;
     int restart_every_steps = 20;
     double boundary_alpha = 3.0;
 
@@ -404,6 +404,7 @@ int main(int argc, char** argv) {
             // initialize strain and stress states
                 ParticleStrainState strain_state(ptcls.num_particles);
                 ParticleStressState stress_state(ptcls.num_particles);
+                std::vector<Eigen::Matrix3d> D_matrices;
               if (settings.is_elasticity) {
                 
                 // 4a) Initialize displacement vector and reset residual
@@ -424,7 +425,7 @@ int main(int argc, char** argv) {
                      // 4b) compute constitutive matrices for all particles
                     const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
                     const auto t_constitutive_start = clock::now();
-                    auto D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress);
+                    EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress, D_matrices);
                     add_timing("elasticity_constitutive", t_constitutive_start);
                     
                     // 4c) Assemble stiffness matrix
@@ -444,13 +445,13 @@ int main(int argc, char** argv) {
                     EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
                     
                     // 4f) Compute strain state from displacement increment
-                    strain_state= EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices);
+                    EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
 
                     // 4f.1) Recompute constitutive matrices with updated strain state
-                    D_matrices = EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress);
+                    EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
 
                     // 4g) Compute stress state from strain state
-                    stress_state = EL_assembler.compute_stress(ptcls, strain_state, D_matrices);
+                    EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
                     
                     // 4h) Compute internal force increment from particle stresses
                     auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
@@ -516,7 +517,7 @@ int main(int argc, char** argv) {
                 }
             }
             const auto t_history_start = clock::now();
-            history_state = EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress);
+            EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
             add_timing("history_field_update", t_history_start);
 
             Eigen::VectorXd res_ph;
@@ -572,11 +573,29 @@ int main(int argc, char** argv) {
         {
             const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
             const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
+            const auto& wbc_x     = ptcls.iprops.at("weak_bc_x");
+            const auto& wbc_x_val = ptcls.dprops.at("weak_bc_x_val");
+
+            const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
             const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
             const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p       = ptcls.dprops.at("V_p");
             F_load = 0.0;
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
+                    // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
+                    double nx, ny;
+                    if (settings.enable_boundary_tracking) {
+                        nx = boundary_normals_per_particle[ip][0];
+                        ny = boundary_normals_per_particle[ip][1];
+                    } else {
+                        nx = 0.0; ny = 1.0; // default: loaded top face
+                    }
+                    F_load += (sigma_xx[ip] * nx + sigma_xy[ip] * ny) * std::sqrt(V_p[ip]);
+                }
+            }
+
+            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
                     double nx, ny;
@@ -588,7 +607,7 @@ int main(int argc, char** argv) {
                     }
                     F_load += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
                 }
-            }
+            }*/
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
             std::ofstream lp_out(lp_file, std::ios::app);
@@ -675,16 +694,27 @@ int main(int argc, char** argv) {
                   << " | total=" << t_io_total_s
                   << std::endl;
 
-        /*const double t_step_total_s = sec(clock::now() - t_step_start).count();
+        const double t_step_total_s = sec(clock::now() - t_step_start).count();
         step_timing.add("time_step_total", t_step_total_s);
 
-        std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
+        /*std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
         step_timing.print_sorted("  (sorted by descending cost)");
 
         cumulative_timing.merge(step_timing);
         ++completed_steps;
         std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
-        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));*/
+        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
+        */
+        // Save step timing to CSV for live monitoring
+        {
+            const std::string st_file = settings.data_dir + "step_timings.csv";
+            const bool write_header = !std::filesystem::exists(st_file) || (current_step == settings.start_step + 1);
+            std::ofstream st_out(st_file, std::ios::app);
+            if (write_header)
+                st_out << "step,t_total_s\n";
+            st_out << current_step << ","
+                   << std::scientific << std::setprecision(10) << t_step_total_s << "\n";
+        }
         
     } // End time loop
 
