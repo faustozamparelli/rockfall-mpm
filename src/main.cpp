@@ -28,7 +28,7 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
     std::string data_dir = "../data/kakouris_1/";
@@ -37,7 +37,7 @@ struct UserSettings {
     int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 20;
+    int export_every_steps = 100;
     int restart_every_steps = 20;
     double boundary_alpha = 3.0;
 

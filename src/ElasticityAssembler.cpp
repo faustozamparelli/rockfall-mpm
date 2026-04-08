@@ -372,7 +372,6 @@ ParticleHistoryState ElasticityAssembler::compute_History_Field(
 
         // eigenvalues of strain tensor
         double trace = exx + eyy;
-        double trace2 = exx * exx + eyy * eyy + 0.5 * gxy * gxy;
         double det = exx * eyy - (gxy * gxy) / 4.0;
         double discrim = trace * trace - 4.0 * det;
         double lambda1 = 0.5 * (trace + std::sqrt(discrim));
@@ -401,9 +400,8 @@ ParticleHistoryState ElasticityAssembler::compute_History_Field(
         // positive part of strain tensor
         Eigen::Matrix2d eps_plus = P * L * P.transpose();
         double trace2_plus = eps_plus(0,0)*eps_plus(0,0) + eps_plus(1,1)*eps_plus(1,1) + 2*eps_plus(0,1)*eps_plus(0,1);
-        double trace_plus = eps_plus(0,0) + eps_plus(1,1);
         // assemble tensile elastic energy density
-        double psi_el_plus=0.5*lambda*trace_plus*trace_plus + mu*trace2_plus;
+        double psi_el_plus=0.5*lambda*macaulay(trace)*macaulay(trace) + mu*trace2_plus;
 
         
         if (psi_el_plus > H){
