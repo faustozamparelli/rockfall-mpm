@@ -37,8 +37,8 @@ struct UserSettings {
     int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 10;
-    int restart_every_steps = 20;
+    int export_every_steps = 840;
+    int restart_every_steps = 845;
     int export_every_step_tstart = 3;
     int export_every_step_tstop = 8;
     double boundary_alpha = 3.0;
