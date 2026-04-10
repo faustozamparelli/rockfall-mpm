@@ -39,6 +39,8 @@ struct UserSettings {
     int n_int_it = 100;
     int export_every_steps = 10;
     int restart_every_steps = 20;
+    int export_every_step_tstart = 3;
+    int export_every_step_tstop = 8;
     double boundary_alpha = 3.0;
 
     double tol_ph = 1e-6;
@@ -220,6 +222,8 @@ int main(int argc, char** argv) {
               << "Steps this run: " << settings.n_time_it << "\n"
               << "Start step index: " << settings.start_step << "\n"
               << "Export visualization every: " << settings.export_every_steps << " step(s)\n"
+              << "Export every-step window: [" << settings.export_every_step_tstart
+              << ", " << settings.export_every_step_tstop << "]\n"
               << "Save restart every: " << settings.restart_every_steps << " step(s)\n";
 
     
@@ -635,9 +639,21 @@ int main(int argc, char** argv) {
             std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
         }
       
-        // Export simulation results for visualization at selected cadence
+        // Export simulation results for visualization:
+        // normal cadence outside the interval, every step inside [Tstart, Tstop].
         double t_io_export_s = 0.0;
-        if ((current_step - settings.start_step) % settings.export_every_steps == 0) {
+        const bool has_every_step_window =
+            (settings.export_every_step_tstart >= 0) &&
+            (settings.export_every_step_tstop >= settings.export_every_step_tstart);
+        const bool in_every_step_window =
+            has_every_step_window &&
+            (current_step >= settings.export_every_step_tstart) &&
+            (current_step <= settings.export_every_step_tstop);
+        const bool export_now =
+            in_every_step_window ||
+            ((current_step - settings.start_step) % settings.export_every_steps == 0);
+
+        if (export_now) {
             const auto t_io_export_start = clock::now();
             if (settings.enable_boundary_tracking) {
                 export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
@@ -655,6 +671,18 @@ int main(int argc, char** argv) {
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
         step_timing.add("io_visualization_export", t_io_export_s);
+
+        // Keep a protected restart snapshot at Tstart to avoid later overwrite/deletion cycles.
+        if (has_every_step_window && current_step == settings.export_every_step_tstart) {
+            const std::string protected_restart_file = settings.data_dir
+                + "DATA_restart_step_" + std::to_string(current_step) + "_TSTART.json";
+            write_restart_checkpoint(protected_restart_file,
+                                     ptcls,
+                                     grid_vars,
+                                     bc_info,
+                                     jfile["grid_properties"],
+                                     current_step);
+        }
 
         const auto t_io_restart_step_start = clock::now();
         const bool save_restart_now = ((current_step - settings.start_step) % settings.restart_every_steps == 0);
