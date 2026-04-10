@@ -31,7 +31,7 @@ struct UserSettings {
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
-    std::string data_dir = "../data/kakouris_2/";
+    std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
     int n_time_it = 6000;
@@ -581,7 +581,7 @@ int main(int argc, char** argv) {
             const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p       = ptcls.dprops.at("V_p");
             F_load = 0.0;
-            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
                     double nx, ny;
@@ -589,13 +589,13 @@ int main(int argc, char** argv) {
                         nx = boundary_normals_per_particle[ip][0];
                         ny = boundary_normals_per_particle[ip][1];
                     } else {
-                        nx = 0.0; ny = 1.0; // default: loaded top face
+                        nx = 1.0; ny = 0.0; // default: loaded top face
                     }
                     F_load += (sigma_xx[ip] * nx + sigma_xy[ip] * ny) * std::sqrt(V_p[ip]);
                 }
-            }
+            }*/
 
-            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
                     double nx, ny;
@@ -607,7 +607,7 @@ int main(int argc, char** argv) {
                     }
                     F_load += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
                 }
-            }*/
+            }
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
             std::ofstream lp_out(lp_file, std::ios::app);
