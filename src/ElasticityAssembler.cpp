@@ -87,9 +87,20 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
     using sec = std::chrono::duration<double>;
     const auto t_start = clock::now();
 
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
+
     particle_Bmatrices particle_Bmatrices(p.num_particles); 
     for (idx_t ip=0; ip<p.num_particles;++ip){
-
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            continue;
+        }
+        if (ip == 186500) {
+            std::cout<<"Debug breakpoint: computing B-matrix for particle "<<ip<<"\n";
+        }
         double x_p = p.x[ip];
         double y_p = p.y[ip];
 
@@ -190,11 +201,20 @@ void ElasticityAssembler::compute_constitutive_matrices(
     const auto& eps_xx_p = p.dprops.at("eps_xx_p");
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     
     D_matrices.resize(p.num_particles);
 
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            D_matrices[ip].setZero();
+            continue;
+        }
         double E = Young_p[ip];   // Young's modulus
         double nu = Poisson_p[ip]; // Poisson's ratio
         double k=k_p[ip];
@@ -416,6 +436,11 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     const std::map<std::string, std::vector<int>>& node_info)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     
     ElasticityDOFMapping dof_map;
     dof_map.pivot = ElasticityPivotArrays(num_nodes);
@@ -430,6 +455,9 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
 
     // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            continue;
+        }
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
@@ -578,6 +606,11 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     using sec = std::chrono::duration<double>;
     const auto t_total_start = clock::now();
     const auto& V_p = p.dprops.at("V_p");
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     
     std::vector<Eigen::Triplet<double>> mat_triplets;
     mat_triplets.reserve(p.num_particles * 64);
@@ -589,6 +622,9 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     // Step 3: Add stiffness contributions for active nodes only
     const auto t_element_start = clock::now();
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            continue;
+        }
         const double volume_p = V_p[ip];
         const auto& D = D_matrices[ip];
         const double D00 = D(0,0);
@@ -744,9 +780,23 @@ void ElasticityAssembler::compute_stress(
     stress_state.sxx.resize(p.num_particles);
     stress_state.syy.resize(p.num_particles);
     stress_state.sxy.resize(p.num_particles);
+    const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
+    const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
+    const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            stress_state.sxx[ip] = sigma_xx_p[ip];
+            stress_state.syy[ip] = sigma_yy_p[ip];
+            stress_state.sxy[ip] = sigma_xy_p[ip];
+            continue;
+        }
         Eigen::Vector3d eps;
         eps << strain_state.exx[ip],
                strain_state.eyy[ip],
@@ -793,12 +843,23 @@ void ElasticityAssembler::compute_strain(
     const auto& eps_xx_p = p.dprops.at("eps_xx_p");
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     strain_state.exx.resize(p.num_particles);
     strain_state.eyy.resize(p.num_particles);
     strain_state.gxy.resize(p.num_particles);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            strain_state.exx[ip] = eps_xx_p[ip];
+            strain_state.eyy[ip] = eps_yy_p[ip];
+            strain_state.gxy[ip] = gamma_xy_p[ip];
+            continue;
+        }
         Eigen::Vector3d Dstrain = Eigen::Vector3d::Zero();
         
         // Sum contributions from local particle-node entries (4 nodes for quadrilateral)
@@ -838,11 +899,19 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
     const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
     const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
+    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
+    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
+    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
+    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
+    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     std::fill(f_int_x_g.begin(), f_int_x_g.end(), 0.0);
     std::fill(f_int_y_g.begin(), f_int_y_g.end(), 0.0);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+            continue;
+        }
         // Get particle volume
         double A_p = V_p[ip]; 
 
@@ -887,10 +956,11 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
 std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
     particles_t& p,
     Eigen::VectorXd& displacement,
-    const ElasticityDOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map,
+    int current_step) {
 
     const std::vector<std::array<double, 2>> no_boundary_normals;
-    return assemble_penalty_terms(p, displacement, dof_map, no_boundary_normals);
+    return assemble_penalty_terms(p, displacement, dof_map, no_boundary_normals, current_step);
 }
 
 
@@ -899,7 +969,8 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
     particles_t& p,
     Eigen::VectorXd& displacement,
     const ElasticityDOFMapping& dof_map,
-    const std::vector<std::array<double, 2>>& boundary_normals_per_particle) {
+    const std::vector<std::array<double, 2>>& boundary_normals_per_particle,
+    int current_step) {
 
     // Global penalty contributions in DOF ordering:
     // - f_ext_penalty = Bp^T * bc
@@ -922,6 +993,9 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
     const auto& bc_y_pp = p.dprops.at("weak_bc_y_penalty_param");
 
     const bool has_last_input = !boundary_normals_per_particle.empty();
+    // Temporary debug override: scale weak BC y target only at global step 1.
+    const bool debug_scale_weak_bc_y = (current_step == 70);
+    constexpr double debug_weak_bc_y_scale = 1.0;
     
     for (idx_t pid = 0; pid < p.num_particles; ++pid) {
         if (isweak_bc_x[pid] == 0 && isweak_bc_y[pid] == 0) {
@@ -936,6 +1010,10 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
         double y_p = p.y[pid];
 
         double bc_x_val_p, bc_y_val_p;
+        double bc_y_val_in = bc_y_val[pid];
+        if (debug_scale_weak_bc_y) {
+            bc_y_val_in *= debug_weak_bc_y_scale;
+        }
 
         if (has_last_input) {
             // get boundary normal for this particle
@@ -943,12 +1021,12 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
             double ny_p = boundary_normals_per_particle[pid][1];
 
             // compose the two weak bcvals and reorient according to the boundary normal, if provided
-            bc_x_val_p = bc_x_val[pid] * nx_p + bc_y_val[pid] * ny_p;
-            bc_y_val_p = -bc_x_val[pid] * ny_p + bc_y_val[pid] * nx_p;
+            bc_x_val_p = bc_x_val[pid] * nx_p + bc_y_val_in * ny_p;
+            bc_y_val_p = -bc_x_val[pid] * ny_p + bc_y_val_in * nx_p;
         } else {
             // otherwise use the provided weak bcvals directly
             bc_x_val_p = bc_x_val[pid];
-            bc_y_val_p = bc_y_val[pid];
+            bc_y_val_p = bc_y_val_in;
         }
 
         double penalty_x = bc_x_pp[pid];
@@ -965,10 +1043,17 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
             vals_x.reserve(4);
             dof_ids_y.reserve(4);
             vals_y.reserve(4);
-        
+
+            constexpr double epsilon = 1e-16;
+            double sum_x = 0.0;
+            double sum_y = 0.0;
             for (int inode = 0; inode < 4; ++inode) {
                 idx_t global_node = icell.gt(inode);
                 double N_i = icell.shp(x_p, y_p, inode);
+                double N_i_star = N_i;
+                if (N_i_star <= epsilon) {
+                    N_i_star = epsilon;
+                }
 
                 // Inactive node: pivot == 0 in both directions (x and y are always
                 // activated together), so there is no DOF to contribute to.
@@ -977,12 +1062,26 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                 if (isweak_bc_x[pid] == 1) {
                     auto dof_id = grid_to_dof_mapping(global_node,0, dof_map);
                     dof_ids_x.push_back(dof_id);
-                    vals_x.push_back(N_i);
+                    vals_x.push_back(N_i_star);
+                    sum_x += N_i_star;
                 }
                 if (isweak_bc_y[pid] == 1) {
                     auto dof_id = grid_to_dof_mapping(global_node,1, dof_map);
                     dof_ids_y.push_back(dof_id);
-                    vals_y.push_back(N_i);
+                    vals_y.push_back(N_i_star);
+                    sum_y += N_i_star;
+                }
+            }
+
+            if (isweak_bc_x[pid] == 1 && sum_x > 0.0) {
+                for (double& v : vals_x) {
+                    v /= sum_x;
+                }
+            }
+
+            if (isweak_bc_y[pid] == 1 && sum_y > 0.0) {
+                for (double& v : vals_y) {
+                    v /= sum_y;
                 }
             }
 

@@ -25,6 +25,7 @@ public:
 
     // Solve sparse linear system K * u = f with selected strategy and fallbacks
     Eigen::VectorXd solve(const Eigen::SparseMatrix<double>& K,
+                          const Eigen::SparseMatrix<double>& Kpenalty,
                           const Eigen::VectorXd& f,
                           const std::string& prob_name,
                           int time_step,

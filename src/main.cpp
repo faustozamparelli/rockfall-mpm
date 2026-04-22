@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iomanip>  // Added for std::setw
+#include <cmath>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -23,30 +24,31 @@
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = true;
+    bool is_phase_field = false;
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p"};
-    std::vector<std::string> grid_fields_to_export = {};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p"};
+    std::vector<std::string> grid_fields_to_export = {"Dux", "Duy"};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/test_quadrature/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 6000;
+    int n_time_it = 1000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 840;
-    int restart_every_steps = 845;
-    int export_every_step_tstart = 3;
-    int export_every_step_tstop = 8;
+    int export_every_steps = 1;
+    int restart_every_steps = 1000;
+    int export_every_step_tstart = -1;
+    int export_every_step_tstop = -1;
     double boundary_alpha = 3.0;
 
     double tol_ph = 1e-6;
     double tol_el = 1e-5;
 
     int start_step = 0;
+    bool update_particle_volume = true; 
 };
 
 struct TimingBreakdown {
@@ -291,6 +293,39 @@ int main(int argc, char** argv) {
 
 
 
+    // Save F_load at step 0 (initial state)
+    {
+        const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
+        const bool write_header = !std::filesystem::exists(lp_file) || (settings.start_step == 0);
+        std::ofstream lp_out(lp_file, std::ios::app);
+        if (write_header)
+            lp_out << "step,F_load\n";
+
+        const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
+        const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
+        const auto probe_it   = ptcls.iprops.find("is_load_probe");
+        const bool has_probe  = (probe_it != ptcls.iprops.end());
+        const auto* is_probe  = has_probe ? &probe_it->second : nullptr;
+        const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
+        const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
+        const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
+        const auto& V_p       = ptcls.dprops.at("V_p");
+        double F_load_0 = 0.0;
+        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            const bool in_load_probe = has_probe ? ((*is_probe)[ip] == 1) : (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0);
+            if (in_load_probe) {
+                double nx = 0.0, ny = 1.0;
+                if (settings.enable_boundary_tracking) {
+                    nx = boundary_normals_per_particle[ip][0];
+                    ny = boundary_normals_per_particle[ip][1];
+                }
+                F_load_0 += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
+            }
+        }
+        lp_out << settings.start_step << ","
+               << std::scientific << std::setprecision(10) << F_load_0 << "\n";
+    }
+
     /*========================================
                 STEP 2: TIME LOOP
     ========================================*/
@@ -381,7 +416,7 @@ int main(int argc, char** argv) {
             if (settings.is_phase_field) {                
                 // 3c) Solve linear system K_ph * c = f_ph
                 const auto t_pf_solve_start = clock::now();
-                c = linear_solver.solve(K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
+                c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
 
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
@@ -418,8 +453,8 @@ int main(int argc, char** argv) {
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
-                    ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
-                    : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
+                    ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
+                    : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                 res_u += (F_ext_penalty - F_int_penalty);
 
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
@@ -439,9 +474,11 @@ int main(int argc, char** argv) {
                     
                     K_el += K_penalty;
                     
+
+                    
                     // 4d) Solve linear system K * du = res_u
                     const auto t_el_solve_start = clock::now();
-                    Eigen::VectorXd du = linear_solver.solve(K_el, res_u,"Elasticity Problem", current_step, settings.data_dir);
+                    Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.data_dir);
                     add_timing("elasticity_linear_solve", t_el_solve_start);
 
                     // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
@@ -468,8 +505,8 @@ int main(int argc, char** argv) {
 
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                     auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
-                        ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle)
-                        : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map);
+                        ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
+                        : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                     res_u += (f_ext_penalty - f_int_penalty);
                     add_timing("elasticity_state_update", t_update_start);
 
@@ -548,6 +585,15 @@ int main(int argc, char** argv) {
                 std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
                 // committing to dprops all the changes 
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                            
+                            if (settings.update_particle_volume) {
+                                const double d_exx = strain_state.exx[ip]  - ptcls.dprops["eps_xx_p"][ip];
+                                const double d_eyy = strain_state.eyy[ip]  - ptcls.dprops["eps_yy_p"][ip];
+                                const double d_gxy = strain_state.gxy[ip]  - ptcls.dprops["gamma_xy_p"][ip];
+                                const double update = (1+d_exx+d_eyy);
+                                ptcls.dprops["V_p"][ip] *= update;
+                            }
+
                             ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
                             ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
                             ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
@@ -579,12 +625,16 @@ int main(int argc, char** argv) {
             const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
             const auto& wbc_x     = ptcls.iprops.at("weak_bc_x");
             const auto& wbc_x_val = ptcls.dprops.at("weak_bc_x_val");
+            const auto probe_it   = ptcls.iprops.find("is_load_probe");
+            const bool has_probe  = (probe_it != ptcls.iprops.end());
+            const auto* is_probe  = has_probe ? &probe_it->second : nullptr;
 
             const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
             const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
             const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p       = ptcls.dprops.at("V_p");
             F_load = 0.0;
+
             /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
@@ -600,7 +650,8 @@ int main(int argc, char** argv) {
             }*/
 
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
+                const bool in_load_probe = has_probe ? ((*is_probe)[ip] == 1) : (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0);
+                if (in_load_probe) {
                     // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
                     double nx, ny;
                     if (settings.enable_boundary_tracking) {
@@ -613,7 +664,7 @@ int main(int argc, char** argv) {
                 }
             }
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
-            const bool write_header = !std::filesystem::exists(lp_file) || (current_step == settings.start_step + 1);
+            const bool write_header = !std::filesystem::exists(lp_file);
             std::ofstream lp_out(lp_file, std::ios::app);
             if (write_header)
                 lp_out << "step,F_load\n";
@@ -658,7 +709,7 @@ int main(int argc, char** argv) {
             if (settings.enable_boundary_tracking) {
                 export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
             }
-            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, false);
+            export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, true);
             // Export damage (= 1 - ph_field) for particles above threshold
             if (settings.is_phase_field) {
                 const auto& ph = ptcls.dprops.at("ph_field_p");

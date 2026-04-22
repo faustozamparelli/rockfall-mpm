@@ -27,6 +27,7 @@ void LinearSolver::set_strategy(Strategy strategy) {
 }
 
 Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
+    const Eigen::SparseMatrix<double>& Kpenalty,
     const Eigen::VectorXd& f,
     const std::string& prob_name,
     int time_step,
@@ -94,6 +95,7 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     const auto out_path = std::filesystem::path(output_dir);
     std::filesystem::create_directories(out_path);
     exportEigenToCSV(K_local, (out_path / (base + "_K.csv")).string());
+    exportEigenToCSV(Kpenalty, (out_path / (base + "_Kpenalty.csv")).string());
     exportEigenToCSV(f, (out_path / (base + "_rhs.csv")).string());
     exportEigenToCSV(solution, (out_path / (base + "_sol.csv")).string());*/
 
