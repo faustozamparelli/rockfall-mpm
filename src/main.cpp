@@ -36,16 +36,16 @@ struct UserSettings {
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 100;
+    int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 1;
-    int restart_every_steps = 1000;
+    int export_every_steps = 100;
+    int restart_every_steps = 100;
     int export_every_step_tstart = -1;
     int export_every_step_tstop = -1;
     double boundary_alpha = 3.0;
 
-    double tol_ph = 1e-6;
+    double tol_ph = 1e-7;
     double tol_el = 1e-5;
 
     int start_step = 0;
@@ -672,15 +672,12 @@ int main(int argc, char** argv) {
             }
 
             // Method B: incremental stress accumulated at top constrained nodes
-            // — each step pairs current B with its own Δσ, so cell crossings never corrupt it
             double dF_top = 0.0;
             for (idx_t gnode : top_nodes)
                 dF_top += f_inc_y_g[gnode];
             F_load_top_accumulated += dF_top;
 
-            // Method old (original): total stress at top constrained nodes with current B
-            // — incorrect after cell crossing: B changes but σ_total was accumulated with old B
-            
+            // Method old    : total stress at top constrained PARTICLE        
             double F_load_old = 0.0;
             const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
             const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
