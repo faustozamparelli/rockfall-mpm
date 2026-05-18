@@ -5,13 +5,14 @@ clear; clc;
 %% =============================================================================
 %%                              CONFIGURATION
 %% =============================================================================
-Px=2;
-Py=5;
-target_cell_size = 4e-3;  % Target square cell size [m] %4e-6
+r=1;
+Px=4;
+Py=4;
+target_cell_size = 0.5;  % Target square cell size [m] %4e-6
 
 % Domain geometry [m]
 %DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2e-5, 'min_y', 2e-5);
-DOMAIN = struct('sizex', Px*target_cell_size, 'sizey', Py*target_cell_size, 'min_x', 2.e-2, 'min_y', 2.e-2);
+DOMAIN = struct('sizex', Px*target_cell_size, 'sizey', Py*target_cell_size, 'min_x', 0, 'min_y', 0);
 DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
 DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
 
@@ -20,15 +21,17 @@ MATERIAL = struct(...
     'test', struct('E', 210, 'nu', 0.30));
 
 % Discretization parameters
-gauss_points =2;          % Gauss points in 1D formula
+gauss_points =4;          % Gauss points in 1D formula
 
 % Strongly imposed boundary conditions (on grid nodes)
-BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
+BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true, ...
+                    'fix_top_x', false,  'value_top_x', 0, ...
+                    'set_top_y',  false,  'value_top_y', 1e-4);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
-BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 0,...
-    'set_top_y',true, 'value_top_y', 1e-5,...
-    'fix_bottom_x',true, 'fix_bottom_y',true, ...
+BOUNDARY_W = struct('set_top_x',false, 'value_top_x', 0,...
+    'set_top_y',true, 'value_top_y', 1e-2,...
+    'fix_bottom_x',false, 'fix_bottom_y',false, ...
     'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
     'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
     'set_notch_upper_y', false, 'value_notch_upper_y', 0.0, ...
@@ -58,8 +61,8 @@ fprintf('Discretization: %dx%d cells, cell size: %.3fx%.3f m\n', cells_x, cells_
 buffer_cells = 5;% 5;
 GRID = struct(...
     'min_x', 0, 'min_y', 0, ...
-    'max_x', DOMAIN.max_x + buffer_cells * hx, ...
-    'max_y', DOMAIN.max_y + buffer_cells * hy, ...
+    'max_x', DOMAIN.max_x + 0 * hx, ...
+    'max_y', DOMAIN.max_y + 2* hy, ...
     'hx', hx, 'hy', hy);
 GRID.Nx = round((GRID.max_x - GRID.min_x) / GRID.hx);
 GRID.Ny = round((GRID.max_y - GRID.min_y) / GRID.hy);
@@ -86,8 +89,8 @@ Xc = Xc(:); Yc = Yc(:);                                 % nCells-by-1
 nCells = numel(Xc);
 
 % 3) Map: x = xc + (hx/2)*xi, y = yc + (hy/2)*eta
-X = Xc + (hx/2) * xi;                                   % nCells-by-nq
-Y = Yc + (hy/2) * eta;
+X = (Xc + (hx/2) * xi)';                                   % nCells-by-nq
+Y = (Yc + (hy/2) * eta)';
 
 mat_points = [X(:), Y(:)];
 
@@ -141,8 +144,34 @@ x_g = GRID.min_x : GRID.hx : GRID.max_x;
 y_g = GRID.min_y : GRID.hy : GRID.max_y;
 [Xg, Yg] = meshgrid(x_g, y_g);
 
+
 strong_bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+strong_bc_x_val = zeros((GRID.Nx+1) * (GRID.Ny+1), 1);
+strong_bc_y_val = zeros((GRID.Nx+1) * (GRID.Ny+1), 1);
+
+% Strong (Dirichlet) boundary conditions on grid nodes
+tol_bc = 1e-12;
+if BOUNDARY_S.fix_bottom_x
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_x(bottom_nodes) = int32(1);
+    strong_bc_x_val(bottom_nodes) = 0;
+end
+if BOUNDARY_S.fix_bottom_y
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_y(bottom_nodes) = int32(1);
+    strong_bc_y_val(bottom_nodes) = 0;
+end
+if BOUNDARY_S.fix_top_x
+    top_nodes = abs(Yg(:) - DOMAIN.max_y) < tol_bc;
+    strong_bc_x(top_nodes) = int32(1);
+    strong_bc_x_val(top_nodes) = BOUNDARY_S.value_top_x;
+end
+if BOUNDARY_S.set_top_y
+    top_nodes = abs(Yg(:) - DOMAIN.max_y) < tol_bc;
+    strong_bc_y(top_nodes) = int32(1);
+    strong_bc_y_val(top_nodes) = BOUNDARY_S.value_top_y;
+end
 
 weak_bc_x = int64(zeros(NP,1));
 weak_bc_y = int64(zeros(NP,1));
@@ -222,21 +251,14 @@ if NOTCH.enabled
     end
 end
 
-% Particles used to probe load below displacement carriers.
-% Select the highest free y-layer below positively prescribed weak_bc_y particles.
+% Particles used to probe reaction/load: top particle layer at initial configuration.
+% This is independent from weak/strong BC imposition type.
 is_load_probe = int64(zeros(NP,1));
-loaded_y_particles = (weak_bc_y == int64(1)) & (weak_bc_y_val(:,1) > 0);
-if any(loaded_y_particles)
-    y_loaded = max(mat_points(loaded_y_particles,2));
-    tol_probe = max(1e-12, 1e-8 * hy);
-    candidates = (weak_bc_y == int64(0)) & (mat_points(:,2) < (y_loaded - tol_probe));
-    if any(candidates)
-        y_probe = max(mat_points(candidates,2));
-        probe_mask = candidates & (abs(mat_points(:,2) - y_probe) <= tol_probe);
-        is_load_probe(probe_mask) = int64(1);
-    end
-end
-
+tol_probe = max(1e-12, 1e-8 * hy);
+yprobe=sort(unique(mat_points(:,2)));
+y_probe = yprobe(end-4)
+probe_mask = abs(mat_points(:,2) - y_probe) <= tol_probe;
+is_load_probe(probe_mask) = int64(1);
 
 
 %% =============================================================================
@@ -299,6 +321,10 @@ DATA = struct(...
     "node_info", struct(...
         "bc_x", strong_bc_x, ...
         "bc_y", strong_bc_y ...
+    ), ...
+    "node_info_val", struct(...
+        "bc_x_val", strong_bc_x_val, ...
+        "bc_y_val", strong_bc_y_val ...
     ), ...
     "grid_vars", struct(...
         "x_g", Xg(:), ...

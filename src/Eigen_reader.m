@@ -6,7 +6,7 @@
 
 dataDir = '../data/test_quadrature/';
 prob_name = 'Elasticity Problem';   % or 'Phase Field Problem'
-time_step =86
+time_step =1
 
 % Match C++ sanitization: replace non-alphanumeric/non-underscore with '_'
 safe_name = regexprep(prob_name, '[^A-Za-z0-9_]', '_');

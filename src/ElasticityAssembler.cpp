@@ -95,9 +95,9 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
 
     particle_Bmatrices particle_Bmatrices(p.num_particles); 
     for (idx_t ip=0; ip<p.num_particles;++ip){
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             continue;
-        }
+        }*/
         if (ip == 186500) {
             std::cout<<"Debug breakpoint: computing B-matrix for particle "<<ip<<"\n";
         }
@@ -211,10 +211,10 @@ void ElasticityAssembler::compute_constitutive_matrices(
 
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             D_matrices[ip].setZero();
             continue;
-        }
+        }*/
         double E = Young_p[ip];   // Young's modulus
         double nu = Poisson_p[ip]; // Poisson's ratio
         double k=k_p[ip];
@@ -433,7 +433,8 @@ void ElasticityAssembler::compute_History_Field(
 
 ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     particles_t& p, 
-    const std::map<std::string, std::vector<int>>& node_info)
+    const std::map<std::string, std::vector<int>>& node_info,
+    const std::map<std::string, std::vector<double>>& node_info_val)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
     const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
@@ -448,6 +449,14 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
 
+    // Optional prescribed value arrays (default to zero if not present)
+    const std::vector<double>* bc_x_val_ptr = nullptr;
+    const std::vector<double>* bc_y_val_ptr = nullptr;
+    auto it_xv = node_info_val.find("bc_x_val");
+    auto it_yv = node_info_val.find("bc_y_val");
+    if (it_xv != node_info_val.end()) bc_x_val_ptr = &it_xv->second;
+    if (it_yv != node_info_val.end()) bc_y_val_ptr = &it_yv->second;
+
     idx_t ndof_x = 0;
     idx_t ndof_y = 0;
     idx_t ndir_x = 0;
@@ -455,9 +464,9 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
 
     // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             continue;
-        }
+        }*/
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
@@ -482,6 +491,28 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     dof_map.ndofs = ElasticityDOFCounts(ndof_x, ndof_y);
     dof_map.ndir = ElasticityDOFCounts(ndir_x, ndir_y);
     dof_map.total_size = ndof_x + ndof_y + ndir_x + ndir_y;
+
+    // Fill prescribed values for Dirichlet DOFs
+    dof_map.prescribed_x.assign(ndir_x, 0.0);
+    dof_map.prescribed_y.assign(ndir_y, 0.0);
+    if (bc_x_val_ptr) {
+        for (idx_t inode = 0; inode < num_nodes; ++inode) {
+            idx_t pv = dof_map.pivot.x[inode];
+            if (pv < 0) {
+                idx_t k = (-pv) - 1; // 0-indexed Dirichlet DOF
+                dof_map.prescribed_x[k] = (*bc_x_val_ptr)[inode];
+            }
+        }
+    }
+    if (bc_y_val_ptr) {
+        for (idx_t inode = 0; inode < num_nodes; ++inode) {
+            idx_t pv = dof_map.pivot.y[inode];
+            if (pv < 0) {
+                idx_t k = (-pv) - 1;
+                dof_map.prescribed_y[k] = (*bc_y_val_ptr)[inode];
+            }
+        }
+    }
 
     return dof_map;
 }
@@ -622,9 +653,9 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     // Step 3: Add stiffness contributions for active nodes only
     const auto t_element_start = clock::now();
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             continue;
-        }
+        }*/
         const double volume_p = V_p[ip];
         const auto& D = D_matrices[ip];
         const double D00 = D(0,0);
@@ -707,11 +738,18 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     const double K_ij_xx = (bix0*d_bjx0 + bix1*d_bjx1 + bix2*d_bjx2) * volume_p;
                     if (x_jdof > 0) {
                         add_coeff(x_row, x_jdof - 1, K_ij_xx);
+                    } else if (x_jdof < 0) {
+                        // K_fc: active row, Dirichlet column
+                        idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y - x_jdof - 1;
+                        add_coeff(x_row, dir_col, K_ij_xx);
                     }
 
                     const double K_ij_xy = (bix0*d_bjy0 + bix1*d_bjy1 + bix2*d_bjy2) * volume_p;
                     if (y_jdof > 0) {
                         add_coeff(x_row, dof_map.ndofs.x + y_jdof - 1, K_ij_xy);
+                    } else if (y_jdof < 0) {
+                        idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - y_jdof - 1;
+                        add_coeff(x_row, dir_col, K_ij_xy);
                     }
                 }
 
@@ -719,11 +757,17 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     const double K_ij_yx = (biy0*d_bjx0 + biy1*d_bjx1 + biy2*d_bjx2) * volume_p;
                     if (x_jdof > 0) {
                         add_coeff(y_row, x_jdof - 1, K_ij_yx);
+                    } else if (x_jdof < 0) {
+                        idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y - x_jdof - 1;
+                        add_coeff(y_row, dir_col, K_ij_yx);
                     }
 
                     const double K_ij_yy = (biy0*d_bjy0 + biy1*d_bjy1 + biy2*d_bjy2) * volume_p;
                     if (y_jdof > 0) {
                         add_coeff(y_row, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
+                    } else if (y_jdof < 0) {
+                        idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - y_jdof - 1;
+                        add_coeff(y_row, dir_col, K_ij_yy);
                     }
                 }
             }
@@ -791,12 +835,12 @@ void ElasticityAssembler::compute_stress(
     
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             stress_state.sxx[ip] = sigma_xx_p[ip];
             stress_state.syy[ip] = sigma_yy_p[ip];
             stress_state.sxy[ip] = sigma_xy_p[ip];
             continue;
-        }
+        }*/
         Eigen::Vector3d eps;
         eps << strain_state.exx[ip],
                strain_state.eyy[ip],
@@ -854,12 +898,12 @@ void ElasticityAssembler::compute_strain(
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             strain_state.exx[ip] = eps_xx_p[ip];
             strain_state.eyy[ip] = eps_yy_p[ip];
             strain_state.gxy[ip] = gamma_xy_p[ip];
             continue;
-        }
+        }*/
         Eigen::Vector3d Dstrain = Eigen::Vector3d::Zero();
         
         // Sum contributions from local particle-node entries (4 nodes for quadrilateral)
@@ -909,9 +953,9 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
+        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             continue;
-        }
+        }*/
         // Get particle volume
         double A_p = V_p[ip]; 
 

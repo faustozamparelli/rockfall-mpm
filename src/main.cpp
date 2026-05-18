@@ -24,7 +24,7 @@
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
 struct UserSettings {
-    bool is_phase_field = false;
+    bool is_phase_field = true;
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
@@ -32,10 +32,10 @@ struct UserSettings {
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p"};
     std::vector<std::string> grid_fields_to_export = {"Dux", "Duy"};
 
-    std::string data_dir = "../data/test_quadrature/";
+    std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 1000;
+    int n_time_it = 100;
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 1;
@@ -88,6 +88,7 @@ static void write_restart_checkpoint(const std::string& filename,
                                      const particles_t& ptcls,
                                      const std::map<std::string, std::vector<double>>& grid_vars,
                                      const std::map<std::string, std::vector<int>>& bc_info,
+                                     const std::map<std::string, std::vector<double>>& bc_info_val,
                                      const nlohmann::json& grid_properties,
                                      int step)
 {
@@ -99,6 +100,7 @@ static void write_restart_checkpoint(const std::string& filename,
     out["iprops"] = ptcls.iprops;
     out["grid_vars"] = grid_vars;
     out["node_info"] = bc_info;
+    if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
     out["grid_properties"] = grid_properties;
     out["saved_step"] = step;
 
@@ -250,6 +252,12 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<int>> bc_info=
     jfile["node_info"].get<std::map<std::string, std::vector<int>>>();
 
+    // Optional double-valued node_info (prescribed Dirichlet values)
+    std::map<std::string, std::vector<double>> bc_info_val;
+    if (jfile.contains("node_info_val")) {
+        bc_info_val = jfile["node_info_val"].get<std::map<std::string, std::vector<double>>>();
+    }
+
     // 1e) Track boundary edges using alpha-shape and compute normals (optional)
     std::vector<BoundaryEdge> boundary_edges;
     std::vector<std::array<double, 2>> boundary_normals_per_particle;
@@ -293,37 +301,15 @@ int main(int argc, char** argv) {
 
 
 
-    // Save F_load at step 0 (initial state)
+    // Save F_load at step 0 (initial state): stresses are zero, so reaction force is zero
     {
         const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
         const bool write_header = !std::filesystem::exists(lp_file) || (settings.start_step == 0);
         std::ofstream lp_out(lp_file, std::ios::app);
         if (write_header)
             lp_out << "step,F_load\n";
-
-        const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
-        const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
-        const auto probe_it   = ptcls.iprops.find("is_load_probe");
-        const bool has_probe  = (probe_it != ptcls.iprops.end());
-        const auto* is_probe  = has_probe ? &probe_it->second : nullptr;
-        const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
-        const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
-        const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
-        const auto& V_p       = ptcls.dprops.at("V_p");
-        double F_load_0 = 0.0;
-        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-            const bool in_load_probe = has_probe ? ((*is_probe)[ip] == 1) : (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0);
-            if (in_load_probe) {
-                double nx = 0.0, ny = 1.0;
-                if (settings.enable_boundary_tracking) {
-                    nx = boundary_normals_per_particle[ip][0];
-                    ny = boundary_normals_per_particle[ip][1];
-                }
-                F_load_0 += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
-            }
-        }
         lp_out << settings.start_step << ","
-               << std::scientific << std::setprecision(10) << F_load_0 << "\n";
+               << std::scientific << std::setprecision(10) << 0.0 << "\n";
     }
 
     /*========================================
@@ -355,7 +341,7 @@ int main(int argc, char** argv) {
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         const auto t_dof_el_start = clock::now();
-        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info);
+        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val);
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
@@ -450,6 +436,15 @@ int main(int argc, char** argv) {
                 Eigen::VectorXd  Du(EL_system_size);
                 Du.setZero();
                 res_u = DF_ext;
+                // Set prescribed Dirichlet increment in res_u from the start
+                {
+                    idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                    for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
+                        res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
+                    idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
+                    for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
+                        res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
+                }
 
                 // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                 auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
@@ -500,8 +495,17 @@ int main(int argc, char** argv) {
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
                     res_u = (F_ext - F_ext_0) - DF_int;
-                    // Set Dirichlet nodes residual to zero
-                    res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
+                    // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
+                    if (int_it == 0) {
+                        idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                        for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
+                            res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
+                        idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
+                        for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
+                            res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
+                    } else {
+                        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
+                    }
 
                      // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
                     auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
@@ -548,6 +552,7 @@ int main(int argc, char** argv) {
                                                  ptcls,
                                                  grid_vars,
                                                  bc_info,
+                                                 bc_info_val,
                                                  jfile["grid_properties"],
                                                  current_step);
                         std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
@@ -618,58 +623,47 @@ int main(int argc, char** argv) {
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
-        // Save load path: step, F_load = Σ σ_yy * V_p (total stress resultant over loaded BC particles)
+        // Save load path: total y-reaction force at bottom fixed nodes, from committed total stress.
+        // Summing at the fixed bottom nodes (hard Dirichlet in y) avoids cell-crossing artifacts
+        // at the top constrained MPs: those particles move, change cells, and produce spurious
+        // stress jumps. Bottom particles are fixed, their B-matrices never change, so this
+        // measure is cell-crossing immune. By equilibrium it equals the force at the top.
         const auto t_loadpath_total_start = clock::now();
         {
-            const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
-            const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
-            const auto& wbc_x     = ptcls.iprops.at("weak_bc_x");
-            const auto& wbc_x_val = ptcls.dprops.at("weak_bc_x_val");
-            const auto probe_it   = ptcls.iprops.find("is_load_probe");
-            const bool has_probe  = (probe_it != ptcls.iprops.end());
-            const auto* is_probe  = has_probe ? &probe_it->second : nullptr;
+            const auto& bc_y_fixed       = bc_info.at("bc_y");
+            const auto& sigma_yy_tot     = ptcls.dprops.at("sigma_yy_p");
+            const auto& sigma_xy_tot     = ptcls.dprops.at("sigma_xy_p");
+            const auto& V_p_arr          = ptcls.dprops.at("V_p");
 
-            const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
-            const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
-            const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
-            const auto& V_p       = ptcls.dprops.at("V_p");
-            F_load = 0.0;
-
-            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
-                    // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
-                    double nx, ny;
-                    if (settings.enable_boundary_tracking) {
-                        nx = boundary_normals_per_particle[ip][0];
-                        ny = boundary_normals_per_particle[ip][1];
-                    } else {
-                        nx = 1.0; ny = 0.0; // default: loaded top face
-                    }
-                    F_load += (sigma_xx[ip] * nx + sigma_xy[ip] * ny) * std::sqrt(V_p[ip]);
-                }
-            }*/
-
+            // Assemble total (not incremental) y internal force at each grid node
+            std::vector<double> f_total_y_g(num_nodes, 0.0);
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                const bool in_load_probe = has_probe ? ((*is_probe)[ip] == 1) : (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0);
-                if (in_load_probe) {
-                    // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
-                    double nx, ny;
-                    if (settings.enable_boundary_tracking) {
-                        nx = boundary_normals_per_particle[ip][0];
-                        ny = boundary_normals_per_particle[ip][1];
-                    } else {
-                        nx = 0.0; ny = 1.0; // default: loaded top face
-                    }
-                    F_load += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
+                for (int inode = 0; inode < 4; ++inode) {
+                    idx_t gnode = particle_Bmatrices[ip][inode].node;
+                    const auto& B = particle_Bmatrices[ip][inode].matrix;
+                    // B^T * sigma, y-component: B(1,1)*syy + B(2,1)*sxy
+                    f_total_y_g[gnode] +=
+                        (B(1, 1) * sigma_yy_tot[ip] + B(2, 1) * sigma_xy_tot[ip]) * V_p_arr[ip];
                 }
             }
+
+            // Sum reaction force at nodes where y is hard-Dirichlet (bottom boundary)
+            F_load = 0.0;
+            for (idx_t inode = 0; inode < static_cast<idx_t>(num_nodes); ++inode) {
+                if (bc_y_fixed[inode] == 1)
+                    F_load += f_total_y_g[inode];
+            }
+
+            std::cout << "  F_load (reaction at bottom fixed nodes): "
+                      << std::scientific << std::setprecision(6) << F_load << "\n";
+
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file);
             std::ofstream lp_out(lp_file, std::ios::app);
             if (write_header)
                 lp_out << "step,F_load\n";
             lp_out << current_step << ","
-                   << std::scientific << std::setprecision(10) << F_load << "\n";
+                   << std::scientific << std::setprecision(10) << -F_load << "\n";
         }
         add_timing("load_path_total", t_loadpath_total_start);
 
@@ -731,6 +725,7 @@ int main(int argc, char** argv) {
                                      ptcls,
                                      grid_vars,
                                      bc_info,
+                                     bc_info_val,
                                      jfile["grid_properties"],
                                      current_step);
         }
@@ -744,6 +739,7 @@ int main(int argc, char** argv) {
                                      ptcls,
                                      grid_vars,
                                      bc_info,
+                                     bc_info_val,
                                      jfile["grid_properties"],
                                      current_step);
 

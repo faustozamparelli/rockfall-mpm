@@ -1,6 +1,6 @@
 %% MPM Material Point Generator - Compact Version
 % Generates material points and boundary conditions for square domain simulation
-clear; clc;
+%clear; clc;
 
 %% =============================================================================
 %%                              CONFIGURATION
@@ -8,7 +8,7 @@ clear; clc;
 
 % Domain geometry [m]
 %DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2e-5, 'min_y', 2e-5);
-DOMAIN = struct('sizex', 1, 'sizey', 1, 'min_x', 2.e-2, 'min_y', 2.e-2);
+DOMAIN = struct('sizex', 1, 'sizey', 1, 'min_x', 2e-2, 'min_y', 2e-2);
 DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
 DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
 
@@ -24,16 +24,16 @@ gauss_points = 2;          % Gauss points in 1D formula
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
-BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 0,...
-    'set_top_y',true, 'value_top_y', 1e-5,...
-    'fix_bottom_x',true, 'fix_bottom_y',true, ...
+BOUNDARY_W = struct('set_top_x',false, 'value_top_x', 0,...
+    'set_top_y',true, 'value_top_y', 1e-4,...
+    'fix_bottom_x',false, 'fix_bottom_y',false, ...
     'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
     'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
     'set_notch_upper_y', false, 'value_notch_upper_y', 0.0, ...
     'set_notch_lower_y', false, 'value_notch_lower_y', 0.0, ...
     'penalty_parameter', 1e7);
 
-NOTCH = struct('enabled',false, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
+NOTCH = struct('enabled',true, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
 
 % Phase field parameters (for fracture mechanics)
 PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 0, 'energy_release', 2.7e-3);
@@ -122,12 +122,25 @@ NP = size(mat_points, 1);
 fprintf('Generated %d material points\n', NP);
 
 % Setup grid nodes and boundary conditions
-x_g = GRID.min_x : GRID.hx : GRID.max_x;
+x_g =GRID.hx*(0:GRID.Nx);
 y_g = GRID.min_y : GRID.hy : GRID.max_y;
 [Xg, Yg] = meshgrid(x_g, y_g);
 
 strong_bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+
+tol_bc = 1e-4;
+if BOUNDARY_S.fix_bottom_x
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_x(bottom_nodes) = int32(1);
+    strong_bc_x_val(bottom_nodes) = 0;
+end
+if BOUNDARY_S.fix_bottom_y
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_y(bottom_nodes) = int32(1);
+    strong_bc_y_val(bottom_nodes) = 0;
+end
+
 
 weak_bc_x = int64(zeros(NP,1));
 weak_bc_y = int64(zeros(NP,1));
@@ -142,9 +155,12 @@ if BOUNDARY_W.set_top_x
 end
 
 if BOUNDARY_W.set_top_y
-    weak_bc_y(mat_points(:,2)==max(mat_points(:,2)))=int64(1);
-    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),1)=BOUNDARY_W.value_top_y;
-    weak_bc_y_val(mat_points(:,2)==max(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+    mask=(mat_points(:,2)==max(mat_points(:,2)));
+    xx=[(1:NP)',mat_points(:,1)];
+    xx=[xx(mask,:),repmat([0;1],size(xx(mask),1)/2,1)];
+    weak_bc_y(xx(xx(:,3)==1,1))=int64(1);
+    weak_bc_y_val(xx(xx(:,3)==1,1),1)=BOUNDARY_W.value_top_y;
+    weak_bc_y_val(xx(xx(:,3)==1,1),2)=BOUNDARY_W.penalty_parameter;
 end
 
 if BOUNDARY_W.fix_bottom_x
@@ -214,7 +230,7 @@ if any(loaded_y_particles)
     if any(candidates)
         y_probe = max(mat_points(candidates,2));
         probe_mask = candidates & (abs(mat_points(:,2) - y_probe) <= tol_probe);
-        is_load_probe(probe_mask) = int64(1);
+        is_load_probe(loaded_y_particles) = int64(1);
     end
 end
 

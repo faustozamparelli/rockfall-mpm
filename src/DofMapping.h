@@ -28,6 +28,9 @@ struct VectorDOFMapping {
     VectorDOFCounts ndofs;
     VectorDOFCounts ndir;
     idx_t total_size;
+    // prescribed_x[k] = prescribed increment for k-th Dirichlet x DOF (0-indexed)
+    std::vector<double> prescribed_x;
+    std::vector<double> prescribed_y;
 
     VectorDOFMapping() : total_size(0) {}
 };
