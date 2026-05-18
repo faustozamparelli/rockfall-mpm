@@ -3,6 +3,7 @@
 #include <vector>
 #include <string>
 #include <map>
+#include <unordered_set>
 #include <algorithm>
 #include <cctype>
 #include <iomanip>  // Added for std::setw
@@ -288,6 +289,7 @@ int main(int argc, char** argv) {
 
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
+    double F_load_top_accumulated = 0.0;
 
     // Open residual log files (append so restarts continue the same file)
     const std::string res_el_file = settings.data_dir + "residuals_elasticity.csv";
@@ -307,8 +309,10 @@ int main(int argc, char** argv) {
         const bool write_header = !std::filesystem::exists(lp_file) || (settings.start_step == 0);
         std::ofstream lp_out(lp_file, std::ios::app);
         if (write_header)
-            lp_out << "step,F_load\n";
+            lp_out << "step,F_load_bottom,F_load_top,F_load_old\n";
         lp_out << settings.start_step << ","
+               << std::scientific << std::setprecision(10) << 0.0 << ","
+               << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << "\n";
     }
 
@@ -393,6 +397,10 @@ int main(int argc, char** argv) {
             add_timing("phasefield_initial_assembly", t_pf_assembly_start);
 
         }
+
+        // Save committed stress from previous step for incremental force computation
+        const std::vector<double> sigma_yy_old = ptcls.dprops.at("sigma_yy_p");
+        const std::vector<double> sigma_xy_old = ptcls.dprops.at("sigma_xy_p");
 
         const auto t_ext_loop_start = clock::now();
         for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
@@ -623,47 +631,110 @@ int main(int argc, char** argv) {
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
 
-        // Save load path: total y-reaction force at bottom fixed nodes, from committed total stress.
-        // Summing at the fixed bottom nodes (hard Dirichlet in y) avoids cell-crossing artifacts
-        // at the top constrained MPs: those particles move, change cells, and produce spurious
-        // stress jumps. Bottom particles are fixed, their B-matrices never change, so this
-        // measure is cell-crossing immune. By equilibrium it equals the force at the top.
         const auto t_loadpath_total_start = clock::now();
         {
-            const auto& bc_y_fixed       = bc_info.at("bc_y");
-            const auto& sigma_yy_tot     = ptcls.dprops.at("sigma_yy_p");
-            const auto& sigma_xy_tot     = ptcls.dprops.at("sigma_xy_p");
-            const auto& V_p_arr          = ptcls.dprops.at("V_p");
+            const auto& bc_y_fixed   = bc_info.at("bc_y");
+            const auto& weak_bc_y_p  = ptcls.iprops.at("weak_bc_y");
+            const auto& sigma_yy_new = ptcls.dprops.at("sigma_yy_p");
+            const auto& sigma_xy_new = ptcls.dprops.at("sigma_xy_p");
+            const auto& V_p_arr      = ptcls.dprops.at("V_p");
 
-            // Assemble total (not incremental) y internal force at each grid node
-            std::vector<double> f_total_y_g(num_nodes, 0.0);
+            // Assemble y internal force at each node from total and incremental stress
+            std::vector<double> f_tot_y_g(num_nodes, 0.0);
+            std::vector<double> f_inc_y_g(num_nodes, 0.0);
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                const double syy = sigma_yy_new[ip];
+                const double sxy = sigma_xy_new[ip];
+                const double d_syy = syy - sigma_yy_old[ip];
+                const double d_sxy = sxy - sigma_xy_old[ip];
                 for (int inode = 0; inode < 4; ++inode) {
                     idx_t gnode = particle_Bmatrices[ip][inode].node;
                     const auto& B = particle_Bmatrices[ip][inode].matrix;
-                    // B^T * sigma, y-component: B(1,1)*syy + B(2,1)*sxy
-                    f_total_y_g[gnode] +=
-                        (B(1, 1) * sigma_yy_tot[ip] + B(2, 1) * sigma_xy_tot[ip]) * V_p_arr[ip];
+                    const double b11 = B(1, 1), b21 = B(2, 1);
+                    f_tot_y_g[gnode] += (b11 * syy   + b21 * sxy)   * V_p_arr[ip];
+                    f_inc_y_g[gnode] += (b11 * d_syy + b21 * d_sxy) * V_p_arr[ip];
                 }
             }
 
-            // Sum reaction force at nodes where y is hard-Dirichlet (bottom boundary)
+            // Collect nodes connected to top constrained particles (shared by Method B and old method)
+            std::unordered_set<idx_t> top_nodes;
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (weak_bc_y_p[ip] != 1) continue;
+                for (int inode = 0; inode < 4; ++inode)
+                    top_nodes.insert(particle_Bmatrices[ip][inode].node);
+            }
+
+            // Method A: total stress at bottom fixed nodes
             F_load = 0.0;
             for (idx_t inode = 0; inode < static_cast<idx_t>(num_nodes); ++inode) {
                 if (bc_y_fixed[inode] == 1)
-                    F_load += f_total_y_g[inode];
+                    F_load += f_tot_y_g[inode];
             }
 
-            std::cout << "  F_load (reaction at bottom fixed nodes): "
-                      << std::scientific << std::setprecision(6) << F_load << "\n";
+            // Method B: incremental stress accumulated at top constrained nodes
+            // — each step pairs current B with its own Δσ, so cell crossings never corrupt it
+            double dF_top = 0.0;
+            for (idx_t gnode : top_nodes)
+                dF_top += f_inc_y_g[gnode];
+            F_load_top_accumulated += dF_top;
+
+            // Method old (original): total stress at top constrained nodes with current B
+            // — incorrect after cell crossing: B changes but σ_total was accumulated with old B
+            
+            double F_load_old = 0.0;
+            const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
+            const auto& wbc_y_val = ptcls.dprops.at("weak_bc_y_val");
+            const auto& wbc_x     = ptcls.iprops.at("weak_bc_x");
+            const auto& wbc_x_val = ptcls.dprops.at("weak_bc_x_val");
+
+            const auto& sigma_xx  = ptcls.dprops.at("sigma_xx_p");
+            const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
+            const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
+            const auto& V_p       = ptcls.dprops.at("V_p");
+            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
+                    // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
+                    double nx, ny;
+                    if (settings.enable_boundary_tracking) {
+                        nx = boundary_normals_per_particle[ip][0];
+                        ny = boundary_normals_per_particle[ip][1];
+                    } else {
+                        nx = 1.0; ny = 0.0; // default: loaded top face
+                    }
+                    F_load += (sigma_xx[ip] * nx + sigma_xy[ip] * ny) * std::sqrt(V_p[ip]);
+                }
+            }*/
+
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
+                    // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
+                    double nx, ny;
+                    if (settings.enable_boundary_tracking) {
+                        nx = boundary_normals_per_particle[ip][0];
+                        ny = boundary_normals_per_particle[ip][1];
+                    } else {
+                        nx = 0.0; ny = 1.0; // default: loaded top face
+                    }
+                    F_load_old += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
+                }
+            }
+
+            std::cout << "  F_load bottom (total stress):      "
+                      << std::scientific << std::setprecision(6) << -F_load << "\n";
+            std::cout << "  F_load top    (incremental accum): "
+                      << std::scientific << std::setprecision(6) << F_load_top_accumulated << "\n";
+            std::cout << "  F_load old    (total at top nodes):"
+                      << std::scientific << std::setprecision(6) << F_load_old << "\n";
 
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file);
             std::ofstream lp_out(lp_file, std::ios::app);
             if (write_header)
-                lp_out << "step,F_load\n";
+                lp_out << "step,F_load_bottom,F_load_top,F_load_old\n";
             lp_out << current_step << ","
-                   << std::scientific << std::setprecision(10) << -F_load << "\n";
+                   << std::scientific << std::setprecision(10) << -F_load << ","
+                   << std::scientific << std::setprecision(10) << F_load_top_accumulated << ","
+                   << std::scientific << std::setprecision(10) << F_load_old << "\n";
         }
         add_timing("load_path_total", t_loadpath_total_start);
 
