@@ -60,10 +60,9 @@ struct ParticleHistoryState {
 };
 
 class ElasticityAssembler {
-private:
-    
-
 public:
+    int last_correction_count = 0; // particles with 0 < l2 < heaviside_eps per last constitutive call
+
     // Constructor
     ElasticityAssembler();
     

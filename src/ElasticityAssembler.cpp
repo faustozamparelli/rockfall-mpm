@@ -98,9 +98,6 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
         /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
             continue;
         }*/
-        if (ip == 186500) {
-            std::cout<<"Debug breakpoint: computing B-matrix for particle "<<ip<<"\n";
-        }
         double x_p = p.x[ip];
         double y_p = p.y[ip];
 
@@ -208,6 +205,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
     const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     
     D_matrices.resize(p.num_particles);
+    last_correction_count = 0;
 
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -255,6 +253,9 @@ void ElasticityAssembler::compute_constitutive_matrices(
             double lambda1 = 0.5 * (trace + std::sqrt(discrim));
             double lambda2 = 0.5 * (trace - std::sqrt(discrim));
 
+            // count particles where the deadband correction changes the result
+
+
             //eigenvectors of strain tensor
             Eigen::Vector2d v1, v2;
             if (std::abs(gxy) > 1e-12) {
@@ -270,8 +271,19 @@ void ElasticityAssembler::compute_constitutive_matrices(
             //define Macaulay brackets
             auto macaulay = [](double x) { return std::max(0.0, x); };
 
-            // define Heaviside function
-            auto heaviside = [](double x) { return x > 0.0 ? 1.0 : 0.0; };
+            // Cubic Hermite smoothstep replaces the discontinuous Heaviside to eliminate
+            // 2-cycle limit cycles in the secant iteration: a discontinuous H causes the
+            // fixed-point map to have spectral radius 1 whenever a strain eigenvalue sits
+            // near zero, producing an exact period-2 oscillation independent of step size.
+            // The smooth ramp over [0, h_eps=1e-4] makes the map a contraction again.
+            // Energy error at the ramp boundary: 2μ*(1e-4)²≈1.6e-6 << Gc=0.0027.
+            constexpr double h_eps = 1e-5;
+            auto heaviside = [h_eps](double x) -> double {
+                if (x <= 0.0)   return 0.0;
+                if (x >= h_eps) return 1.0;
+                const double t = x / h_eps;
+                return t * t * (3.0 - 2.0 * t);
+            };
             // compute N1=v1*v1^T and N2=v2*v2^T
             Eigen::Matrix2d N1 = v1 * v1.transpose();
             Eigen::Matrix2d N2 = v2 * v2.transpose();

@@ -31,7 +31,7 @@ struct UserSettings {
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p"};
-    std::vector<std::string> grid_fields_to_export = {"Dux", "Duy"};
+    std::vector<std::string> grid_fields_to_export = {};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -301,6 +301,12 @@ int main(int argc, char** argv) {
     if (res_el_is_new) res_el_out << "step,ext_it,int_it,res_norm\n";
     if (res_ph_is_new) res_ph_out << "step,ext_it,res_norm\n";
 
+    // Log when the Heaviside deadband correction is active
+    const std::string corr_file = settings.data_dir + "heaviside_correction.csv";
+    const bool corr_is_new = !std::filesystem::exists(corr_file);
+    std::ofstream corr_out(corr_file, std::ios::app);
+    if (corr_is_new) corr_out << "step,int_it,correction_count\n";
+
 
 
     // Save F_load at step 0 (initial state): stresses are zero, so reaction force is zero
@@ -493,6 +499,9 @@ int main(int argc, char** argv) {
 
                     // 4f.1) Recompute constitutive matrices with updated strain state
                     EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
+                    if (EL_assembler.last_correction_count > 0)
+                        corr_out << current_step << "," << int_it << ","
+                                 << EL_assembler.last_correction_count << "\n";
 
                     // 4g) Compute stress state from strain state
                     EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
