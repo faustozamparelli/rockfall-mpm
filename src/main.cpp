@@ -30,7 +30,7 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "H_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p", "ph_field_p"};
     std::vector<std::string> grid_fields_to_export = {};
 
     std::string data_dir = "../data/kakouris_1/";
@@ -40,9 +40,9 @@ struct UserSettings {
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 100;
-    int restart_every_steps = 100;
-    int export_every_step_tstart = -1;
-    int export_every_step_tstop = -1;
+    int restart_every_steps = 1;
+    int export_every_step_tstart = 5000;
+    int export_every_step_tstop = 6000;
     double boundary_alpha = 3.0;
 
     double tol_ph = 1e-7;
@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
         std::vector<double> damage(ptcls.num_particles);
         for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
             damage[ip] = 1.0 - ph[ip];
-        export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, settings.start_step, "time");
+        export_threshold_vtp(ptcls, damage, "damage", 1e-1, settings.data_dir, settings.start_step, "time");
     }
     if (settings.enable_boundary_tracking) {
         export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, settings.start_step, "time");
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
                 std::vector<double> damage(ptcls.num_particles);
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
                     damage[ip] = 1.0 - ph[ip];
-                export_threshold_vtp(ptcls, damage, "damage", 1e-3, settings.data_dir, current_step, "time");
+                export_threshold_vtp(ptcls, damage, "damage", 1e-1, settings.data_dir, current_step, "time");
             }
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();

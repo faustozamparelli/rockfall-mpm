@@ -444,7 +444,7 @@ void ElasticityAssembler::compute_History_Field(
 
 
 ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
-    particles_t& p, 
+    particles_t& p,
     const std::map<std::string, std::vector<int>>& node_info,
     const std::map<std::string, std::vector<double>>& node_info_val)
 {
@@ -454,7 +454,24 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
     const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
     const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
-    
+
+    // Pre-pass: nodal volume V_I = sum_p N_I(x_p) * V_p.
+    // A node whose V_I falls below alpha*hx*hy is under-supported: its shape
+    // function weight is too small to produce a well-conditioned stiffness row,
+    // so we exclude it from the DOF system entirely (pivot stays 0 = inactive).
+    const auto& V_p = p.dprops.at("V_p");
+    const double cell_area = p.grid.hx() * p.grid.hy();
+    constexpr double activation_alpha = 1e-3;
+    const double activation_threshold = activation_alpha * cell_area;
+    std::vector<double> nodal_volume(num_nodes, 0.0);
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        const double x_p = p.x[ip];
+        const double y_p = p.y[ip];
+        auto icell = p.grid[p.ptcl_to_grd[ip]];
+        for (int inode = 0; inode < 4; ++inode)
+            nodal_volume[icell.gt(inode)] += icell.shp(x_p, y_p, inode) * V_p[ip];
+    }
+
     ElasticityDOFMapping dof_map;
     dof_map.pivot = ElasticityPivotArrays(num_nodes);
 
@@ -476,21 +493,21 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
 
     // Identify active nodes
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            continue;
-        }*/
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
             if (dof_map.pivot.x[gnode] != 0 && dof_map.pivot.y[gnode] != 0) {
                 continue; // already processed
             }
+            if (nodal_volume[gnode] < activation_threshold) {
+                continue; // under-supported: leave inactive (pivot stays 0)
+            }
             if (bc_x[gnode] == 1) {
                 dof_map.pivot.x[gnode] = -(++ndir_x); // Dirichlet node: negative value
             } else if (bc_x[gnode] == 0) {
                 dof_map.pivot.x[gnode] = ++ndof_x;
             } // else: leave as 0 (inactive)
-            
+
             if (bc_y[gnode] == 1) {
                 dof_map.pivot.y[gnode] = -(++ndir_y); // Dirichlet node: negative value
             } else if (bc_y[gnode] == 0) {
@@ -498,6 +515,21 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
             } // else: leave as 0 (inactive)
         }
     }
+
+    // Report nodes that have some particle support but fall below the threshold.
+    idx_t n_undersupported = 0;
+    for (idx_t gnode = 0; gnode < num_nodes; ++gnode) {
+        if (dof_map.pivot.x[gnode] == 0 &&
+            nodal_volume[gnode] > 0.0 &&
+            nodal_volume[gnode] < activation_threshold)
+            ++n_undersupported;
+    }
+    if (n_undersupported > 0)
+        std::cout << "  Node activation: " << n_undersupported
+                  << " under-supported nodes excluded"
+                  << " (alpha=" << activation_alpha
+                  << ", threshold=" << std::scientific << std::setprecision(2)
+                  << activation_threshold << std::defaultfloat << ")\n";
 
     // Set DOF counts
     dof_map.ndofs = ElasticityDOFCounts(ndof_x, ndof_y);
