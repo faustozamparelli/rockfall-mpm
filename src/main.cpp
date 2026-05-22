@@ -31,7 +31,7 @@ struct UserSettings {
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p", "ph_field_p"};
-    std::vector<std::string> grid_fields_to_export = {"V_I_g"};
+    std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -39,7 +39,7 @@ struct UserSettings {
     int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 100;
+    int export_every_steps = 1;
     int restart_every_steps = 100;
     int export_every_step_tstart = 4835;
     int export_every_step_tstop = 4850;
@@ -274,7 +274,12 @@ int main(int argc, char** argv) {
     }
 
     // 1f) Export initial conditions to paraview (time = start_step)
-    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export);
+    {
+        const idx_t nn = static_cast<idx_t>((ptcls.grid.num_rows()+1) * (ptcls.grid.num_cols()+1));
+        grid_vars["f_inc_y_g"].assign(nn, 0.0);
+        grid_vars["f_tot_y_g"].assign(nn, 0.0);
+    }
+    export_data(ptcls, grid_vars, settings.data_dir, settings.start_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, true);
     if (settings.is_phase_field) {
         const auto& ph = ptcls.dprops.at("ph_field_p");
         std::vector<double> damage(ptcls.num_particles);
@@ -296,6 +301,7 @@ int main(int argc, char** argv) {
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
     double F_load_top_accumulated = 0.0;
+    double F_load_from_int_accumulated = 0.0;
 
     // Open residual log files (append so restarts continue the same file)
     const std::string res_el_file = settings.data_dir + "residuals_elasticity.csv";
@@ -321,8 +327,9 @@ int main(int argc, char** argv) {
         const bool write_header = !std::filesystem::exists(lp_file) || (settings.start_step == 0);
         std::ofstream lp_out(lp_file, std::ios::app);
         if (write_header)
-            lp_out << "step,F_load_bottom,F_load_top,F_load_old\n";
+            lp_out << "step,F_load_bottom,F_load_top,F_load_top_dof,F_load_old\n";
         lp_out << settings.start_step << ","
+               << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << "\n";
@@ -409,6 +416,7 @@ int main(int argc, char** argv) {
         Eigen::VectorXd c;
         Eigen::VectorXd F_ph;
         double F_load = 0.0;
+        Eigen::VectorXd DF_int_converged = Eigen::VectorXd::Zero(EL_system_size);
 
         if (settings.is_phase_field) {
             const auto t_pf_assembly_start = clock::now();
@@ -526,6 +534,7 @@ int main(int argc, char** argv) {
                     
                     // 4h) Compute internal force increment from particle stresses
                     auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+                    DF_int_converged = DF_int;
                     
 
                     // 4i) Compute residual on degrees of freedom and map to Eigen vector
@@ -666,17 +675,19 @@ int main(int argc, char** argv) {
             const auto& sigma_xy_new = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p_arr      = ptcls.dprops.at("V_p");
 
-            // Assemble y internal force at each node from total and incremental stress
-            std::vector<double> f_tot_y_g(num_nodes, 0.0);
-            std::vector<double> f_inc_y_g(num_nodes, 0.0);
+            // Assemble y internal force at each node from total and incremental stress.
+            auto& f_tot_y_g = grid_vars["f_tot_y_g"];
+            auto& f_inc_y_g = grid_vars["f_inc_y_g"];
+            f_tot_y_g.assign(num_nodes, 0.0);
+            f_inc_y_g.assign(num_nodes, 0.0);
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                const double syy = sigma_yy_new[ip];
-                const double sxy = sigma_xy_new[ip];
+                const double syy   = sigma_yy_new[ip];
+                const double sxy   = sigma_xy_new[ip];
                 const double d_syy = syy - sigma_yy_old[ip];
                 const double d_sxy = sxy - sigma_xy_old[ip];
                 for (int inode = 0; inode < 4; ++inode) {
                     idx_t gnode = particle_Bmatrices[ip][inode].node;
-                    const auto& B = particle_Bmatrices[ip][inode].matrix;
+                    const auto& B   = particle_Bmatrices[ip][inode].matrix;
                     const double b11 = B(1, 1), b21 = B(2, 1);
                     f_tot_y_g[gnode] += (b11 * syy   + b21 * sxy)   * V_p_arr[ip];
                     f_inc_y_g[gnode] += (b11 * d_syy + b21 * d_sxy) * V_p_arr[ip];
@@ -703,6 +714,17 @@ int main(int argc, char** argv) {
             for (idx_t gnode : top_nodes)
                 dF_top += f_inc_y_g[gnode];
             F_load_top_accumulated += dF_top;
+
+            // Method D: total internal force at top-row nodes from converged DOF vector
+            // F_int_total = F_ext_0 + DF_int_converged (by equilibrium at previous step)
+            double F_load_from_int = 0.0;
+            const Eigen::VectorXd F_int_total = F_ext_0 + DF_int_converged;
+
+            for (idx_t gnode : top_nodes) {
+                const idx_t dof_y = EL_assembler.grid_to_dof_mapping(gnode, 1, EL_dof_map);
+                F_load_from_int += F_int_total[dof_y];
+            }
+            F_load_from_int_accumulated += F_load_from_int;
 
             // Method old    : total stress at top constrained PARTICLE        
             double F_load_old = 0.0;
@@ -747,6 +769,8 @@ int main(int argc, char** argv) {
                       << std::scientific << std::setprecision(6) << -F_load << "\n";
             std::cout << "  F_load top    (incremental accum): "
                       << std::scientific << std::setprecision(6) << F_load_top_accumulated << "\n";
+            std::cout << "  F_load top    (DOF vector):        "
+                      << std::scientific << std::setprecision(6) << F_load_from_int << "\n";
             std::cout << "  F_load old    (total at top nodes):"
                       << std::scientific << std::setprecision(6) << F_load_old << "\n";
 
@@ -754,10 +778,11 @@ int main(int argc, char** argv) {
             const bool write_header = !std::filesystem::exists(lp_file);
             std::ofstream lp_out(lp_file, std::ios::app);
             if (write_header)
-                lp_out << "step,F_load_bottom,F_load_top,F_load_old\n";
+                lp_out << "step,F_load_bottom,F_load_top,F_load_top_dof,F_load_old\n";
             lp_out << current_step << ","
                    << std::scientific << std::setprecision(10) << -F_load << ","
                    << std::scientific << std::setprecision(10) << F_load_top_accumulated << ","
+                   << std::scientific << std::setprecision(10) << F_load_from_int_accumulated << ","
                    << std::scientific << std::setprecision(10) << F_load_old << "\n";
         }
         add_timing("load_path_total", t_loadpath_total_start);
