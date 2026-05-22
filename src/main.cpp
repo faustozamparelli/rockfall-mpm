@@ -31,7 +31,7 @@ struct UserSettings {
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p", "ph_field_p"};
-    std::vector<std::string> grid_fields_to_export = {};
+    std::vector<std::string> grid_fields_to_export = {"V_I_g"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
@@ -40,10 +40,13 @@ struct UserSettings {
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 100;
-    int restart_every_steps = 1;
-    int export_every_step_tstart = 5000;
-    int export_every_step_tstop = 6000;
+    int restart_every_steps = 100;
+    int export_every_step_tstart = 4835;
+    int export_every_step_tstop = 4850;
+    int restart_every_step_tstart = 4835;
+    int restart_every_step_tstop  = 4850;
     double boundary_alpha = 3.0;
+    double node_activation_alpha = 0;
 
     double tol_ph = 1e-7;
     double tol_el = 1e-5;
@@ -229,7 +232,10 @@ int main(int argc, char** argv) {
               << "Export visualization every: " << settings.export_every_steps << " step(s)\n"
               << "Export every-step window: [" << settings.export_every_step_tstart
               << ", " << settings.export_every_step_tstop << "]\n"
-              << "Save restart every: " << settings.restart_every_steps << " step(s)\n";
+              << "Save restart every: " << settings.restart_every_steps << " step(s)\n"
+              << "Save restart every-step window: [" << settings.restart_every_step_tstart
+              << ", " << settings.restart_every_step_tstop << "]\n"
+              << "Node activation alpha (V_I threshold): " << settings.node_activation_alpha << "\n";
 
     
     /*=================================================
@@ -351,7 +357,7 @@ int main(int argc, char** argv) {
         
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         const auto t_dof_el_start = clock::now();
-        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val);
+        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val, settings.node_activation_alpha);
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
@@ -372,6 +378,18 @@ int main(int argc, char** argv) {
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
             std::fill(values.begin(), values.end(), 0.0);
+        }
+
+        // 2g) recompute nodal volume V_I = sum_p N_I(x_p)*V_p for diagnostic export
+        {
+            const auto& V_p_arr = ptcls.dprops.at("V_p");
+            auto& V_I_g = grid_vars["V_I_g"];
+            V_I_g.assign(num_nodes, 0.0);
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                auto icell = ptcls.grid[ptcls.ptcl_to_grd[ip]];
+                for (int inode = 0; inode < 4; ++inode)
+                    V_I_g[icell.gt(inode)] += icell.shp(ptcls.x[ip], ptcls.y[ip], inode) * V_p_arr[ip];
+            }
         }
 
          //external forces for current time step
@@ -794,23 +812,18 @@ int main(int argc, char** argv) {
         }
         step_timing.add("io_visualization_export", t_io_export_s);
 
-        // Keep a protected restart snapshot at Tstart to avoid later overwrite/deletion cycles.
-        if (has_every_step_window && current_step == settings.export_every_step_tstart) {
-            const std::string protected_restart_file = settings.data_dir
-                + "DATA_restart_step_" + std::to_string(current_step) + "_TSTART.json";
-            write_restart_checkpoint(protected_restart_file,
-                                     ptcls,
-                                     grid_vars,
-                                     bc_info,
-                                     bc_info_val,
-                                     jfile["grid_properties"],
-                                     current_step);
-        }
-
         const auto t_io_restart_step_start = clock::now();
-        const bool save_restart_now = ((current_step - settings.start_step) % settings.restart_every_steps == 0);
+        const bool has_restart_window =
+            (settings.restart_every_step_tstart >= 0) &&
+            (settings.restart_every_step_tstop >= settings.restart_every_step_tstart);
+        const bool in_restart_window =
+            has_restart_window &&
+            (current_step >= settings.restart_every_step_tstart) &&
+            (current_step <= settings.restart_every_step_tstop);
+        const bool save_restart_now =
+            in_restart_window ||
+            ((current_step - settings.start_step) % settings.restart_every_steps == 0);
         if (save_restart_now) {
-            // Save restart file for current step
             const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
             write_restart_checkpoint(current_restart_step_file,
                                      ptcls,
@@ -819,20 +832,6 @@ int main(int argc, char** argv) {
                                      bc_info_val,
                                      jfile["grid_properties"],
                                      current_step);
-
-            // Delete the restart file from two cycles ago (if it exists)
-            const int two_cycles_ago = current_step - 2 * settings.restart_every_steps;
-            if (two_cycles_ago >= settings.start_step) {
-                const std::string old_restart_file = settings.data_dir + "DATA_restart_step_" + std::to_string(two_cycles_ago) + ".json";
-                std::error_code remove_ec;
-                std::filesystem::remove(old_restart_file, remove_ec);
-                if (remove_ec) {
-                    std::cerr << "  Warning: could not remove old restart file "
-                              << old_restart_file
-                              << " (" << remove_ec.message() << ")"
-                              << std::endl;
-                }
-            }
         }
         const auto t_io_restart_step_end = clock::now();
         const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();

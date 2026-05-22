@@ -88,7 +88,8 @@ public:
     // Computes the DOF mapping
     ElasticityDOFMapping compute_elasticity_dof_mapping(particles_t& p,
         const std::map<std::string, std::vector<int>>& node_info,
-        const std::map<std::string, std::vector<double>>& node_info_val);
+        const std::map<std::string, std::vector<double>>& node_info_val,
+        double node_activation_alpha = 1e-3);
     
     // Maps from grid node and component to global DOF index
     idx_t grid_to_dof_mapping(

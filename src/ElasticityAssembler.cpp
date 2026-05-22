@@ -446,7 +446,8 @@ void ElasticityAssembler::compute_History_Field(
 ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     particles_t& p,
     const std::map<std::string, std::vector<int>>& node_info,
-    const std::map<std::string, std::vector<double>>& node_info_val)
+    const std::map<std::string, std::vector<double>>& node_info_val,
+    double node_activation_alpha)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
     const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
@@ -461,8 +462,7 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     // so we exclude it from the DOF system entirely (pivot stays 0 = inactive).
     const auto& V_p = p.dprops.at("V_p");
     const double cell_area = p.grid.hx() * p.grid.hy();
-    constexpr double activation_alpha = 1e-3;
-    const double activation_threshold = activation_alpha * cell_area;
+    const double activation_threshold = node_activation_alpha * cell_area;
     std::vector<double> nodal_volume(num_nodes, 0.0);
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         const double x_p = p.x[ip];
@@ -527,7 +527,7 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     if (n_undersupported > 0)
         std::cout << "  Node activation: " << n_undersupported
                   << " under-supported nodes excluded"
-                  << " (alpha=" << activation_alpha
+                  << " (alpha=" << node_activation_alpha
                   << ", threshold=" << std::scientific << std::setprecision(2)
                   << activation_threshold << std::defaultfloat << ")\n";
 
