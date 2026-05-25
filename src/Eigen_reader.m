@@ -4,9 +4,9 @@
 %   <sanitized_prob_name>_step_<time_step>_rhs.csv
 %   <sanitized_prob_name>_step_<time_step>_sol.csv
 
-dataDir = '../data/test_quadrature/';
+dataDir = '../data/kakouris_1/';
 prob_name = 'Elasticity Problem';   % or 'Phase Field Problem'
-time_step =1
+time_step =4844;
 
 % Match C++ sanitization: replace non-alphanumeric/non-underscore with '_'
 safe_name = regexprep(prob_name, '[^A-Za-z0-9_]', '_');
