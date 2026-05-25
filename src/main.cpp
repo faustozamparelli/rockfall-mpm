@@ -354,8 +354,10 @@ int main(int argc, char** argv) {
                   << " (global step " << current_step << ") =====" << RESET << "\n\n";
 
         // 2a) Create particle <-> grid connectivity
+        std::cout << "  [diag] calling init_particle_mesh for step " << current_step << std::endl;
         const auto t_mesh_start = clock::now();
         ptcls.init_particle_mesh ();
+        std::cout << "  [diag] init_particle_mesh done" << std::endl;
         add_timing("mesh_connectivity", t_mesh_start);
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
@@ -958,7 +960,8 @@ int main(int argc, char** argv) {
             st_out << current_step << ","
                    << std::scientific << std::setprecision(10) << t_step_total_s << "\n";
         }
-        
+        std::cout << "  [diag] end of step " << current_step << std::endl;
+
     } // End time loop
 
     return 0;
