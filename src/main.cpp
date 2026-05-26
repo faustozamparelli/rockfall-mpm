@@ -39,21 +39,20 @@ struct UserSettings {
     int n_time_it = 6000;
     int n_ext_it = 100;
     int n_int_it = 100;
-    int export_every_steps = 1;
-    int restart_every_steps = 100;
-    int export_every_step_tstart = -1;
-    int export_every_step_tstop = -1;
+    int export_every_steps = 100;
+    int restart_every_steps = 10;
+    int export_every_step_tstart = 5000;
+    int export_every_step_tstop = 6000;
     int restart_every_step_tstart = -1;
     int restart_every_step_tstop  = -1;
     double boundary_alpha = 3.0;
     double node_activation_alpha = 0;
+    double elasticity_diag_reg   = 1e-12; // regularization added to every K diagonal entry
 
     double tol_ph = 1e-7;
     double tol_el = 1e-5;
 
-    bool use_armijo = true; // Armijo backtracking line search in the Newton inner loop
-
-    int start_step = 4841;
+    int start_step = 0;
     bool update_particle_volume = true;
 };
 
@@ -237,7 +236,8 @@ int main(int argc, char** argv) {
               << "Save restart every: " << settings.restart_every_steps << " step(s)\n"
               << "Save restart every-step window: [" << settings.restart_every_step_tstart
               << ", " << settings.restart_every_step_tstop << "]\n"
-              << "Node activation alpha (V_I threshold): " << settings.node_activation_alpha << "\n";
+              << "Node activation alpha (V_I threshold): " << settings.node_activation_alpha << "\n"
+              << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n";
 
     
     /*=================================================
@@ -514,7 +514,7 @@ int main(int argc, char** argv) {
                     
                     // 4c) Assemble stiffness matrix
                     const auto t_k_start = clock::now();
-                    auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map);
+                    auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map, settings.elasticity_diag_reg);
                     add_timing("elasticity_stiffness_assembly", t_k_start);
                     
                     K_el += K_penalty;
@@ -522,115 +522,51 @@ int main(int argc, char** argv) {
 
                     
                     // 4d) Solve linear system K * du = res_u
-                    const double res_old_norm = res_u.norm(); // capture before solve for Armijo check
                     const auto t_el_solve_start = clock::now();
                     Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.data_dir);
                     add_timing("elasticity_linear_solve", t_el_solve_start);
 
                     const auto t_update_start = clock::now();
-                    if (!settings.use_armijo) {
-                        // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
-                        EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
 
-                        // 4f) Compute strain state from displacement increment
-                        EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
+                    // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
+                    EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
 
-                        // 4f.1) Recompute constitutive matrices with updated strain state
-                        EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
-                        if (EL_assembler.last_correction_count > 0)
-                            corr_out << current_step << "," << int_it << ","
-                                     << EL_assembler.last_correction_count << "\n";
+                    // 4f) Compute strain state from displacement increment
+                    EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
 
-                        // 4g) Compute stress state from strain state
-                        EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
+                    // 4f.1) Recompute constitutive matrices with updated strain state
+                    EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
+                    if (EL_assembler.last_correction_count > 0)
+                        corr_out << current_step << "," << int_it << ","
+                                 << EL_assembler.last_correction_count << "\n";
 
-                        // 4h) Compute internal force increment from particle stresses
-                        auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
-                        DF_int_converged = DF_int;
+                    // 4g) Compute stress state from strain state
+                    EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
 
-                        // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                        res_u = (F_ext - F_ext_0) - DF_int;
-                        // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
-                        if (int_it == 0) {
-                            idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
-                            for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
-                                res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
-                            idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
-                            for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
-                                res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
-                        } else {
-                            res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
-                        }
+                    // 4h) Compute internal force increment from particle stresses
+                    auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+                    DF_int_converged = DF_int;
 
-                        // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                        auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
-                            ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
-                            : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
-                        res_u += (f_ext_penalty - f_int_penalty);
-
+                    // 4i) Compute residual on degrees of freedom and map to Eigen vector
+                    res_u = (F_ext - F_ext_0) - DF_int;
+                    // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
+                    if (int_it == 0) {
+                        idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                        for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
+                            res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
+                        idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
+                        for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
+                            res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
                     } else {
-                        // 4e-4i) Armijo backtracking line search.
-                        // du is a descent direction for ||r||^2 while K_T is SPD; a sufficient-decrease
-                        // step therefore always exists in exact arithmetic. When Newton overshoots
-                        // (near bifurcations / snap-through), backtracking keeps iterates in the
-                        // basin of attraction and prevents divergence.
-                        constexpr double armijo_c1   = 1e-4; // sufficient-decrease constant (Wolfe c1)
-                        constexpr double armijo_beta = 0.5;  // backtracking factor
-                        constexpr int armijo_max_ls  = 8;    // min alpha = (0.5)^8 = 1/256
-
-                        const Eigen::VectorXd Du_before = Du; // save base point for each trial
-                        double alpha = 1.0;
-
-                        for (int ls = 0; ls < armijo_max_ls; ++ls) {
-                            // --- trial displacement ---
-                            Eigen::VectorXd Du_trial = Du_before + alpha * du;
-                            EL_assembler.map_dof_vec_to_gridvar(Du_trial, grid_vars, "Dux", 0, EL_dof_map);
-                            EL_assembler.map_dof_vec_to_gridvar(Du_trial, grid_vars, "Duy", 1, EL_dof_map);
-
-                            // --- evaluate residual at trial point ---
-                            EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
-                            EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
-                            EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
-                            auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
-
-                            Eigen::VectorXd res_trial = (F_ext - F_ext_0) - DF_int;
-                            // Dirichlet DOFs: prescribed increment on first Newton step, zero thereafter
-                            if (int_it == 0) {
-                                idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
-                                for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
-                                    res_trial[dir_start_x + k] = EL_dof_map.prescribed_x[k];
-                                idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
-                                for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
-                                    res_trial[dir_start_y + k] = EL_dof_map.prescribed_y[k];
-                            } else {
-                                res_trial.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y,
-                                                  EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
-                            }
-                            auto [f_ext_ls, f_int_ls, K_penalty_ls] = settings.enable_boundary_tracking
-                                ? EL_assembler.assemble_penalty_terms(ptcls, Du_trial, EL_dof_map, boundary_normals_per_particle, current_step)
-                                : EL_assembler.assemble_penalty_terms(ptcls, Du_trial, EL_dof_map, current_step);
-                            res_trial += (f_ext_ls - f_int_ls);
-
-                            const double res_trial_norm = res_trial.norm();
-                            if (ls > 0)
-                                std::cout << "      [line search] alpha=" << std::fixed << std::setprecision(4)
-                                          << alpha << "  ||r||=" << std::scientific << std::setprecision(4)
-                                          << res_trial_norm << "\n";
-
-                            // Accept on Armijo sufficient-decrease, or after exhausting backtracking steps
-                            if (res_trial_norm <= (1.0 - armijo_c1 * alpha) * res_old_norm
-                                    || ls == armijo_max_ls - 1) {
-                                Du               = Du_trial;
-                                res_u            = res_trial;
-                                DF_int_converged = DF_int;
-                                if (EL_assembler.last_correction_count > 0)
-                                    corr_out << current_step << "," << int_it << ","
-                                             << EL_assembler.last_correction_count << "\n";
-                                break;
-                            }
-                            alpha *= armijo_beta;
-                        }
+                        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
                     }
+
+                    // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
+                    auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                        ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
+                        : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
+                    res_u += (f_ext_penalty - f_int_penalty);
+
                     add_timing("elasticity_state_update", t_update_start);
 
                 
@@ -796,6 +732,7 @@ int main(int argc, char** argv) {
             const Eigen::VectorXd F_int_total = F_ext_0 + DF_int_converged;
 
             for (idx_t gnode : top_nodes) {
+                if (EL_dof_map.pivot.y[gnode] == 0) continue; // inactive node: no DOF, skip
                 const idx_t dof_y = EL_assembler.grid_to_dof_mapping(gnode, 1, EL_dof_map);
                 F_load_from_int += F_int_total[dof_y];
             }

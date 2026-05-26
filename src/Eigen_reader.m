@@ -4,9 +4,9 @@
 %   <sanitized_prob_name>_step_<time_step>_rhs.csv
 %   <sanitized_prob_name>_step_<time_step>_sol.csv
 
-dataDir = '../data/kakouris_1/';
+dataDir = '../data/kakouris_1/data_from_kami_4843_may_newrun/';
 prob_name = 'Elasticity Problem';   % or 'Phase Field Problem'
-time_step =4844;
+time_step =4842;
 
 % Match C++ sanitization: replace non-alphanumeric/non-underscore with '_'
 safe_name = regexprep(prob_name, '[^A-Za-z0-9_]', '_');
@@ -28,12 +28,12 @@ cols = meta(2);
 entries = data(2:end,:);
 K = sparse(entries(:,1), entries(:,2), entries(:,3), rows, cols);
 
-data_penalty=csvread([base '_Kpenalty.csv']);
-meta_penalty = data_penalty(1,:);
-rows = meta_penalty(1);
-cols = meta_penalty(2);
-entries_penalty = data_penalty(2:end,:);
-Kpenalty = sparse(entries_penalty(:,1), entries_penalty(:,2), entries_penalty(:,3), rows, cols);
+%data_penalty=csvread([base '_Kpenalty.csv']);
+%meta_penalty = data_penalty(1,:);
+%rows = meta_penalty(1);
+%cols = meta_penalty(2);
+%entries_penalty = data_penalty(2:end,:);
+%Kpenalty = sparse(entries_penalty(:,1), entries_penalty(:,2), entries_penalty(:,3), rows, cols);
 
 
 

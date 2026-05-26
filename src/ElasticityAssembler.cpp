@@ -87,17 +87,8 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
     using sec = std::chrono::duration<double>;
     const auto t_start = clock::now();
 
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
-
-    particle_Bmatrices particle_Bmatrices(p.num_particles); 
+    particle_Bmatrices particle_Bmatrices(p.num_particles);
     for (idx_t ip=0; ip<p.num_particles;++ip){
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            continue;
-        }*/
         double x_p = p.x[ip];
         double y_p = p.y[ip];
 
@@ -198,21 +189,12 @@ void ElasticityAssembler::compute_constitutive_matrices(
     const auto& eps_xx_p = p.dprops.at("eps_xx_p");
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
-    
+
     D_matrices.resize(p.num_particles);
     last_correction_count = 0;
 
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            D_matrices[ip].setZero();
-            continue;
-        }*/
         double E = Young_p[ip];   // Young's modulus
         double nu = Poisson_p[ip]; // Poisson's ratio
         double k=k_p[ip];
@@ -450,17 +432,16 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     double node_activation_alpha)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
 
     // Pre-pass: nodal volume V_I = sum_p N_I(x_p) * V_p.
     // A node whose V_I falls below alpha*hx*hy is under-supported: its shape
     // function weight is too small to produce a well-conditioned stiffness row,
     // so we exclude it from the DOF system entirely (pivot stays 0 = inactive).
+    std::cout << "  [diag dof] num_nodes=" << num_nodes
+              << " num_particles=" << p.num_particles
+              << " ptcl_to_grd.size=" << p.ptcl_to_grd.size() << std::endl;
     const auto& V_p = p.dprops.at("V_p");
+    std::cout << "  [diag dof] V_p.size=" << V_p.size() << std::endl;
     const double cell_area = p.grid.hx() * p.grid.hy();
     const double activation_threshold = node_activation_alpha * cell_area;
     std::vector<double> nodal_volume(num_nodes, 0.0);
@@ -471,12 +452,16 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
         for (int inode = 0; inode < 4; ++inode)
             nodal_volume[icell.gt(inode)] += icell.shp(x_p, y_p, inode) * V_p[ip];
     }
+    std::cout << "  [diag dof] nodal_volume loop done" << std::endl;
 
     ElasticityDOFMapping dof_map;
     dof_map.pivot = ElasticityPivotArrays(num_nodes);
+    std::cout << "  [diag dof] pivot allocated" << std::endl;
 
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
+    std::cout << "  [diag dof] bc_x.size=" << bc_x.size()
+              << " bc_y.size=" << bc_y.size() << std::endl;
 
     // Optional prescribed value arrays (default to zero if not present)
     const std::vector<double>* bc_x_val_ptr = nullptr;
@@ -675,18 +660,14 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     particles_t& p,
     const particle_Bmatrices& particle_Bmatrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
-    const ElasticityDOFMapping& dof_map) {
+    const ElasticityDOFMapping& dof_map,
+    double diag_reg) {
 
     using clock = std::chrono::steady_clock;
     using sec = std::chrono::duration<double>;
     const auto t_total_start = clock::now();
     const auto& V_p = p.dprops.at("V_p");
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
-    
+
     std::vector<Eigen::Triplet<double>> mat_triplets;
     mat_triplets.reserve(p.num_particles * 64);
 
@@ -697,9 +678,6 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
     // Step 3: Add stiffness contributions for active nodes only
     const auto t_element_start = clock::now();
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            continue;
-        }*/
         const double volume_p = V_p[ip];
         const auto& D = D_matrices[ip];
         const double D00 = D(0,0);
@@ -836,6 +814,13 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 }
     const auto t_dirichlet_end = clock::now();
 
+    // Tikhonov regularization: add diag_reg to every diagonal entry so that
+    // under-supported MPM nodes (near-zero natural stiffness) do not produce
+    // ill-conditioned rows.  setFromTriplets sums duplicates, so these entries
+    // accumulate on top of whatever material stiffness is already present.
+    for (idx_t i = 0; i < static_cast<idx_t>(dof_map.total_size); ++i)
+        add_coeff(i, i, diag_reg);
+
     // Create sparse matrix
     Eigen::SparseMatrix<double> K_global(dof_map.total_size, dof_map.total_size);
     const auto t_sparse_build_start = clock::now();
@@ -871,20 +856,9 @@ void ElasticityAssembler::compute_stress(
     const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
     const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
     const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
-    
+
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            stress_state.sxx[ip] = sigma_xx_p[ip];
-            stress_state.syy[ip] = sigma_yy_p[ip];
-            stress_state.sxy[ip] = sigma_xy_p[ip];
-            continue;
-        }*/
         Eigen::Vector3d eps;
         eps << strain_state.exx[ip],
                strain_state.eyy[ip],
@@ -931,23 +905,12 @@ void ElasticityAssembler::compute_strain(
     const auto& eps_xx_p = p.dprops.at("eps_xx_p");
     const auto& eps_yy_p = p.dprops.at("eps_yy_p");
     const auto& gamma_xy_p = p.dprops.at("gamma_xy_p");
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     strain_state.exx.resize(p.num_particles);
     strain_state.eyy.resize(p.num_particles);
     strain_state.gxy.resize(p.num_particles);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            strain_state.exx[ip] = eps_xx_p[ip];
-            strain_state.eyy[ip] = eps_yy_p[ip];
-            strain_state.gxy[ip] = gamma_xy_p[ip];
-            continue;
-        }*/
         Eigen::Vector3d Dstrain = Eigen::Vector3d::Zero();
         
         // Sum contributions from local particle-node entries (4 nodes for quadrilateral)
@@ -987,19 +950,11 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
     const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
     const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
-    const auto weak_bc_x_it = p.iprops.find("weak_bc_x");
-    const auto weak_bc_y_it = p.iprops.find("weak_bc_y");
-    const bool has_weak_bc_flags = (weak_bc_x_it != p.iprops.end() && weak_bc_y_it != p.iprops.end());
-    const auto* weak_bc_x = has_weak_bc_flags ? &weak_bc_x_it->second : nullptr;
-    const auto* weak_bc_y = has_weak_bc_flags ? &weak_bc_y_it->second : nullptr;
     std::fill(f_int_x_g.begin(), f_int_x_g.end(), 0.0);
     std::fill(f_int_y_g.begin(), f_int_y_g.end(), 0.0);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        /*if (has_weak_bc_flags && ((*weak_bc_x)[ip] == 1 || (*weak_bc_y)[ip] == 1)) {
-            continue;
-        }*/
         // Get particle volume
         double A_p = V_p[ip]; 
 
@@ -1081,10 +1036,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
     const auto& bc_y_pp = p.dprops.at("weak_bc_y_penalty_param");
 
     const bool has_last_input = !boundary_normals_per_particle.empty();
-    // Temporary debug override: scale weak BC y target only at global step 1.
-    const bool debug_scale_weak_bc_y = (current_step == 70);
-    constexpr double debug_weak_bc_y_scale = 1.0;
-    
+
     for (idx_t pid = 0; pid < p.num_particles; ++pid) {
         if (isweak_bc_x[pid] == 0 && isweak_bc_y[pid] == 0) {
             continue; // No weak BC for this particle
@@ -1099,9 +1051,6 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
 
         double bc_x_val_p, bc_y_val_p;
         double bc_y_val_in = bc_y_val[pid];
-        if (debug_scale_weak_bc_y) {
-            bc_y_val_in *= debug_weak_bc_y_scale;
-        }
 
         if (has_last_input) {
             // get boundary normal for this particle
