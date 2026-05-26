@@ -120,7 +120,7 @@ public:
         const particle_Bmatrices& particle_Bmatrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,
         const ElasticityDOFMapping& dof_map,
-        double diag_reg = 1e-12);
+        double diag_reg);
 
     // Increments displacement and stores it in grid_vars, returns updated displacement vector
     Eigen::VectorXd increment_displacement(
