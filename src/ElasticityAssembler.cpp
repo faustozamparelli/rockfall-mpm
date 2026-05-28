@@ -259,7 +259,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
             // near zero, producing an exact period-2 oscillation independent of step size.
             // The smooth ramp over [0, h_eps=1e-4] makes the map a contraction again.
             // Energy error at the ramp boundary: 2μ*(1e-4)²≈1.6e-6 << Gc=0.0027.
-            constexpr double h_eps = 1e-5;
+            constexpr double h_eps = 1e-4;
             auto heaviside = [h_eps](double x) -> double {
                 if (x <= 0.0)   return 0.0;
                 if (x >= h_eps) return 1.0;
@@ -332,6 +332,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
         }
         // Store constitutive matrix for this particle
         D_matrices[ip] = D;
+
     }
 
     const auto t_end = clock::now();
@@ -437,11 +438,7 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     // A node whose V_I falls below alpha*hx*hy is under-supported: its shape
     // function weight is too small to produce a well-conditioned stiffness row,
     // so we exclude it from the DOF system entirely (pivot stays 0 = inactive).
-    std::cout << "  [diag dof] num_nodes=" << num_nodes
-              << " num_particles=" << p.num_particles
-              << " ptcl_to_grd.size=" << p.ptcl_to_grd.size() << std::endl;
     const auto& V_p = p.dprops.at("V_p");
-    std::cout << "  [diag dof] V_p.size=" << V_p.size() << std::endl;
     const double cell_area = p.grid.hx() * p.grid.hy();
     const double activation_threshold = node_activation_alpha * cell_area;
     std::vector<double> nodal_volume(num_nodes, 0.0);
@@ -452,16 +449,12 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
         for (int inode = 0; inode < 4; ++inode)
             nodal_volume[icell.gt(inode)] += icell.shp(x_p, y_p, inode) * V_p[ip];
     }
-    std::cout << "  [diag dof] nodal_volume loop done" << std::endl;
 
     ElasticityDOFMapping dof_map;
     dof_map.pivot = ElasticityPivotArrays(num_nodes);
-    std::cout << "  [diag dof] pivot allocated" << std::endl;
 
     const auto& bc_x = node_info.at("bc_x");
     const auto& bc_y = node_info.at("bc_y");
-    std::cout << "  [diag dof] bc_x.size=" << bc_x.size()
-              << " bc_y.size=" << bc_y.size() << std::endl;
 
     // Optional prescribed value arrays (default to zero if not present)
     const std::vector<double>* bc_x_val_ptr = nullptr;

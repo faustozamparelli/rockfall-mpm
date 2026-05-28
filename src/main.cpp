@@ -40,9 +40,9 @@ struct UserSettings {
     int n_ext_it = 100;
     int n_int_it = 100;
     int export_every_steps = 100;
-    int restart_every_steps = 10;
-    int export_every_step_tstart = 5000;
-    int export_every_step_tstop = 6000;
+    int restart_every_steps = 100;
+    int export_every_step_tstart = -1;
+    int export_every_step_tstop = -1;
     int restart_every_step_tstart = -1;
     int restart_every_step_tstop  = -1;
     double boundary_alpha = 3.0;
@@ -354,34 +354,26 @@ int main(int argc, char** argv) {
                   << " (global step " << current_step << ") =====" << RESET << "\n\n";
 
         // 2a) Create particle <-> grid connectivity
-        std::cout << "  [diag] calling init_particle_mesh for step " << current_step << std::endl;
         const auto t_mesh_start = clock::now();
         ptcls.init_particle_mesh ();
-        std::cout << "  [diag] init_particle_mesh done" << std::endl;
         add_timing("mesh_connectivity", t_mesh_start);
         idx_t num_nodes = ptcls.grid.num_global_nodes();
 
         // 2b) compute B-matrices for all particles
-        std::cout << "  [diag] compute_B_matrices..." << std::endl;
         const auto t_bmats_start = clock::now();
         auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
         add_timing("B_matrix_precompute", t_bmats_start);
-        std::cout << "  [diag] compute_B_matrices done" << std::endl;
 
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
-        std::cout << "  [diag] compute_elasticity_dof_mapping..." << std::endl;
         const auto t_dof_el_start = clock::now();
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val, settings.node_activation_alpha);
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
-        std::cout << "  [diag] compute_elasticity_dof_mapping done, system_size=" << EL_system_size << std::endl;
 
         // 2d) Compute DOF mapping for phase field [active]
-        std::cout << "  [diag] compute_phasefield_dof_mapping..." << std::endl;
         const auto t_dof_pf_start = clock::now();
         auto PF_dof_map = PF_assembler.compute_phasefield_dof_mapping(ptcls);
         add_timing("dof_mapping_phasefield", t_dof_pf_start);
-        std::cout << "  [diag] compute_phasefield_dof_mapping done" << std::endl;
 
         // 2e) Before cleaning the grid vars, compute external forces at beginning of time step
         Eigen::VectorXd F_ext_0(EL_system_size); 
@@ -903,7 +895,6 @@ int main(int argc, char** argv) {
             st_out << current_step << ","
                    << std::scientific << std::setprecision(10) << t_step_total_s << "\n";
         }
-        std::cout << "  [diag] end of step " << current_step << std::endl;
 
     } // End time loop
 
