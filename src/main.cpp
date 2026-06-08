@@ -49,8 +49,8 @@ struct UserSettings {
     double node_activation_alpha = 0;
     double elasticity_diag_reg   = 1e-12; // regularization added to every K diagonal entry
 
-    double tol_ph = 1e-7;
-    double tol_el = 1e-5;
+    double tol_ph = 1.0e-6;
+    double tol_el = 1.0e-5;
 
     int start_step = 0;
     bool update_particle_volume = true;

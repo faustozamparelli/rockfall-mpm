@@ -259,13 +259,14 @@ void ElasticityAssembler::compute_constitutive_matrices(
             // near zero, producing an exact period-2 oscillation independent of step size.
             // The smooth ramp over [0, h_eps=1e-4] makes the map a contraction again.
             // Energy error at the ramp boundary: 2μ*(1e-4)²≈1.6e-6 << Gc=0.0027.
-            constexpr double h_eps = 1e-4;
+            constexpr double h_eps = 0.0;
             auto heaviside = [h_eps](double x) -> double {
                 if (x <= 0.0)   return 0.0;
                 if (x >= h_eps) return 1.0;
-                const double t = x / h_eps;
-                return t * t * (3.0 - 2.0 * t);
             };
+                //const double t = x / h_eps;
+                //return t * t * (3.0 - 2.0 * t);
+            //};
             // compute N1=v1*v1^T and N2=v2*v2^T
             Eigen::Matrix2d N1 = v1 * v1.transpose();
             Eigen::Matrix2d N2 = v2 * v2.transpose();
@@ -281,7 +282,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
                 if (lambda1>0){
                     Pplus(0,0) = 1.0;
                     Pplus(1,1) = 1.0;
-                    Pplus(2,2) = 0.5; // factor of 0.5 for engineering shear strain convention
+                    Pplus(2,2) = 1.0; 
                 }
             } 
             else {
@@ -310,9 +311,9 @@ void ElasticityAssembler::compute_constitutive_matrices(
 
 
                 //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
-                Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= 2*Y1(0,1);
-                Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= 2*Y2(0,1);
-                Pplus(2,0)= Y3(0,0); Pplus(2,1)= Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
+                Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= Y1(0,1);
+                Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= Y2(0,1);
+                Pplus(2,0)= 2*Y3(0,0); Pplus(2,1)= 2*Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
             }
 
             //Define constitutive matrix
@@ -323,10 +324,14 @@ void ElasticityAssembler::compute_constitutive_matrices(
             Eigen::Matrix3d I_eng; // identity in engineering strain space
             I_eng.setZero();
             I_eng(0,0)=1.0; I_eng(1,1)=1.0; I_eng(2,2)=0.5;   
+
+            Eigen::Matrix3d I_3; // identity in engineering strain space
+            I_3.setZero();
+            I_3(0,0)=1.0; I_3(1,1)=1.0; I_3(2,2)=1.0;   
         
             Eigen::Matrix3d Dpos, Dneg;
             Dpos = lambda * heaviside(trace) * K + 2.0 * mu * Pplus;
-            Dneg = lambda * (1.0 - heaviside(trace)) * K + 2.0 * mu * (I_eng - Pplus);
+            Dneg = lambda * (1.0 - heaviside(trace)) * K + 2.0 * mu * (I_3 - Pplus);
 
             D = g*Dpos + Dneg; // Degraded constitutive matrix
         }
