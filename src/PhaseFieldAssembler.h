@@ -37,7 +37,8 @@ public:
         const particles_t& p,
         const std::map<std::string, std::vector<double>>& grid_vars,
         const PhaseFieldDOFMapping& dof_map,
-        const ParticleHistoryState* history_state = nullptr
+        const ParticleHistoryState* history_state = nullptr,
+        double diag_reg = 0.0
     );
 
 

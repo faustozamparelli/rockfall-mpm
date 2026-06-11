@@ -67,7 +67,8 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
     const particles_t& p,
     const std::map<std::string, std::vector<double>>& grid_vars,
     const PhaseFieldDOFMapping& dof_map,
-    const ParticleHistoryState* history_state
+    const ParticleHistoryState* history_state,
+    double diag_reg
 ){
 
     std::vector<Eigen::Triplet<double>> mat_triplets;
@@ -113,10 +114,16 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
         }
     }
 
+    // Tikhonov regularization on every diagonal entry (same pattern as elasticity assembler)
+    if (diag_reg != 0.0) {
+        for (idx_t i = 0; i < dof_map.total_size; ++i)
+            mat_triplets.emplace_back(i, i, diag_reg);
+    }
+
      // Create sparse matrix
     Eigen::SparseMatrix<double> K(dof_map.total_size, dof_map.total_size);
     K.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
-    
+
     // Check for zero diagonal entries and set them to identity
     for (idx_t i = 0; i < dof_map.total_size; ++i) {
         if (std::abs(K.coeff(i, i)) < 1e-15) {

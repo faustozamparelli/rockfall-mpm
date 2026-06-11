@@ -460,8 +460,8 @@ stepper::stepper(std::vector<double> &x_, std::vector<double> &y_,
 
 void stepper::operator()(int n) {
     // Update particle positions
-    x[n] += ux[n];
-    y[n] += uy[n];
+        x[n] += ux[n];
+        y[n] += uy[n];
     
 }
 

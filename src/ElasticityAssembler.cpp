@@ -253,20 +253,9 @@ void ElasticityAssembler::compute_constitutive_matrices(
             //define Macaulay brackets
             auto macaulay = [](double x) { return std::max(0.0, x); };
 
-            // Cubic Hermite smoothstep replaces the discontinuous Heaviside to eliminate
-            // 2-cycle limit cycles in the secant iteration: a discontinuous H causes the
-            // fixed-point map to have spectral radius 1 whenever a strain eigenvalue sits
-            // near zero, producing an exact period-2 oscillation independent of step size.
-            // The smooth ramp over [0, h_eps=1e-4] makes the map a contraction again.
-            // Energy error at the ramp boundary: 2μ*(1e-4)²≈1.6e-6 << Gc=0.0027.
-            constexpr double h_eps = 0.0;
-            auto heaviside = [h_eps](double x) -> double {
-                if (x <= 0.0)   return 0.0;
-                if (x >= h_eps) return 1.0;
+            auto heaviside = [](double x) -> double {
+                return x > 0.0 ? 1.0 : 0.0;
             };
-                //const double t = x / h_eps;
-                //return t * t * (3.0 - 2.0 * t);
-            //};
             // compute N1=v1*v1^T and N2=v2*v2^T
             Eigen::Matrix2d N1 = v1 * v1.transpose();
             Eigen::Matrix2d N2 = v2 * v2.transpose();

@@ -30,29 +30,31 @@ struct UserSettings {
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p","V_p", "ph_field_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p"};
     std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 6000;
-    int n_ext_it = 100;
+    int n_time_it = 7000;
+    int n_ext_it = 1;
     int n_int_it = 100;
     int export_every_steps = 100;
+    int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
     int restart_every_steps = 100;
-    int export_every_step_tstart = -1;
-    int export_every_step_tstop = -1;
+    int export_every_step_tstart = 5800;
+    int export_every_step_tstop = 7000;
     int restart_every_step_tstart = -1;
     int restart_every_step_tstop  = -1;
     double boundary_alpha = 3.0;
     double node_activation_alpha = 0;
-    double elasticity_diag_reg   = 1e-12; // regularization added to every K diagonal entry
+    double elasticity_diag_reg   = 1e-12; // regularization added to every K_el diagonal entry
+    double phasefield_diag_reg   = 0.0;  // regularization added to every K_ph diagonal entry
 
     double tol_ph = 1.0e-6;
     double tol_el = 1.0e-5;
 
-    int start_step = 0;
+    int start_step = 5990;
     bool update_particle_volume = true;
 };
 
@@ -95,7 +97,9 @@ static void write_restart_checkpoint(const std::string& filename,
                                      const std::map<std::string, std::vector<int>>& bc_info,
                                      const std::map<std::string, std::vector<double>>& bc_info_val,
                                      const nlohmann::json& grid_properties,
-                                     int step)
+                                     int step,
+                                     double F_load_top_accumulated,
+                                     double F_load_from_int_accumulated)
 {
     nlohmann::json out;
     out["num_particles"] = ptcls.num_particles;
@@ -108,6 +112,8 @@ static void write_restart_checkpoint(const std::string& filename,
     if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
     out["grid_properties"] = grid_properties;
     out["saved_step"] = step;
+    out["F_load_top_accumulated"] = F_load_top_accumulated;
+    out["F_load_from_int_accumulated"] = F_load_from_int_accumulated;
 
     std::ofstream outbuf(filename);
     if (!outbuf.is_open()) {
@@ -225,19 +231,23 @@ int main(int argc, char** argv) {
         }
     }
 
-    settings.restart_every_steps = std::max(1, settings.restart_every_steps);
+    settings.restart_every_steps  = std::max(1, settings.restart_every_steps);
+    settings.export_every_steps   = std::max(1, settings.export_every_steps);
+    settings.export_window_every  = std::max(1, settings.export_window_every);
 
     std::cout << "Input file: " << settings.data_file << "\n"
               << "Steps this run: " << settings.n_time_it << "\n"
               << "Start step index: " << settings.start_step << "\n"
               << "Export visualization every: " << settings.export_every_steps << " step(s)\n"
-              << "Export every-step window: [" << settings.export_every_step_tstart
-              << ", " << settings.export_every_step_tstop << "]\n"
+              << "Export dense window: [" << settings.export_every_step_tstart
+              << ", " << settings.export_every_step_tstop
+              << "] every " << settings.export_window_every << " step(s)\n"
               << "Save restart every: " << settings.restart_every_steps << " step(s)\n"
               << "Save restart every-step window: [" << settings.restart_every_step_tstart
               << ", " << settings.restart_every_step_tstop << "]\n"
               << "Node activation alpha (V_I threshold): " << settings.node_activation_alpha << "\n"
-              << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n";
+              << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n"
+              << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n";
 
     
     /*=================================================
@@ -253,6 +263,7 @@ int main(int argc, char** argv) {
 
     // 1c) Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
+
 
     // 1d) Load grid variables and node information (boundary conditions)
     std::map<std::string, std::vector<double>> grid_vars=
@@ -302,8 +313,12 @@ int main(int argc, char** argv) {
 
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
-    double F_load_top_accumulated = 0.0;
-    double F_load_from_int_accumulated = 0.0;
+    double F_load_top_accumulated =
+        (settings.start_step > 0 && jfile.contains("F_load_top_accumulated"))
+        ? jfile["F_load_top_accumulated"].get<double>() : 0.0;
+    double F_load_from_int_accumulated =
+        (settings.start_step > 0 && jfile.contains("F_load_from_int_accumulated"))
+        ? jfile["F_load_from_int_accumulated"].get<double>() : 0.0;
 
     // Open residual log files (append so restarts continue the same file)
     const std::string res_el_file = settings.data_dir + "residuals_elasticity.csv";
@@ -323,14 +338,15 @@ int main(int argc, char** argv) {
 
 
 
-    // Save F_load at step 0 (initial state): stresses are zero, so reaction force is zero
-    {
+    // Write the zero initial entry only for a fresh run (not a restart).
+    // On restart the CSV already contains data up to start_step.
+    if (settings.start_step == 0) {
         const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
-        const bool write_header = !std::filesystem::exists(lp_file) || (settings.start_step == 0);
+        const bool write_header = !std::filesystem::exists(lp_file);
         std::ofstream lp_out(lp_file, std::ios::app);
         if (write_header)
             lp_out << "step,F_load_bottom,F_load_top,F_load_top_dof,F_load_old\n";
-        lp_out << settings.start_step << ","
+        lp_out << 0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
@@ -427,7 +443,7 @@ int main(int argc, char** argv) {
             F_ph = PF_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ph_g", PF_dof_map);
 
             // 3b) Assemble phase field stiffness matrix
-            K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map);
+            K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, nullptr, settings.phasefield_diag_reg);
             add_timing("phasefield_initial_assembly", t_pf_assembly_start);
 
         }
@@ -446,6 +462,10 @@ int main(int argc, char** argv) {
                 const auto t_pf_solve_start = clock::now();
                 c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
+
+                // Clamp to [0,1]: the analytical solution is non-negative but the
+                // Laplacian term can push near-crack nodes slightly below zero.
+                c = c.cwiseMax(1e-12).cwiseMin(1.0);
 
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
                 exportEigenToCSV(K_ph, prefix + "_K.csv");
@@ -517,6 +537,34 @@ int main(int argc, char** argv) {
                     const auto t_el_solve_start = clock::now();
                     Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.data_dir);
                     add_timing("elasticity_linear_solve", t_el_solve_start);
+
+                    // ── MATRIX DIAGNOSTIC: K diagonal vs residual at cracked nodes ──
+                    // For every particle with c < 0.3 whose nodes produce non-trivial
+                    // du, print K_diag / residual / du / res÷K_diag for each free DOF.
+                    // Also reports global K diagonal range as a cheap conditioning proxy.
+                    // Reveals whether runaway comes from near-zero physical stiffness
+                    // (g(c)²→0) or from diag_reg being the only floor.
+                    if (current_step >= 5890) {
+                        const Eigen::VectorXd K_diag_vec = K_el.diagonal();
+
+                        // Free DOFs: [0, ndofs.x+ndofs.y); Dirichlet DOFs: remainder.
+                        // Dirichlet rows are explicitly set to 1.0 — separating them
+                        // avoids masking the physical minimum with that sentinel value.
+                        const idx_t n_free = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                        Eigen::Index kd_free_min_dof = 0;
+                        double kd_free_min = K_diag_vec.head(n_free).minCoeff(&kd_free_min_dof);
+                        double kd_free_max = K_diag_vec.head(n_free).maxCoeff();
+                        double kd_dir_min  = K_diag_vec.tail(EL_dof_map.total_size - n_free).minCoeff();
+                        std::cout << "  [MATRIX-DIAG] step=" << current_step
+                                  << " int_it=" << (int_it + 1)
+                                  << "  free K_diag: min=" << std::scientific << std::setprecision(3)
+                                  << kd_free_min << " (dof " << kd_free_min_dof << ")"
+                                  << "  max=" << kd_free_max
+                                  << "  proxy_cond=" << kd_free_max / std::max(kd_free_min, 1e-300)
+                                  << "  | dirichlet min=" << kd_dir_min << "\n";
+
+                    }
+                    // ── END MATRIX DIAGNOSTIC ─────────────────────────────────────────
 
                     const auto t_update_start = clock::now();
 
@@ -601,7 +649,9 @@ int main(int argc, char** argv) {
                                                  bc_info,
                                                  bc_info_val,
                                                  jfile["grid_properties"],
-                                                 current_step);
+                                                 current_step,
+                                                 F_load_top_accumulated,
+                                                 F_load_from_int_accumulated);
                         std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
 
                         return 1;
@@ -617,7 +667,7 @@ int main(int argc, char** argv) {
             if (settings.is_phase_field) {
                 // compute the phase-field residual
                  const auto t_pf_res_start = clock::now();
-                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state);
+                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state, settings.phasefield_diag_reg);
                  res_ph = K_ph * c - F_ph;
                  add_timing("phasefield_residual_eval", t_pf_res_start);
             } else { 
@@ -633,11 +683,20 @@ int main(int argc, char** argv) {
             res_ph_out << current_step << "," << ext_it << ","
                        << std::scientific << std::setprecision(10) << res_ph_norm << "\n";
             res_ph_out.flush();
-            if (res_ph_norm < settings.tol_ph) {
+            const bool ph_converged = (res_ph_norm < settings.tol_ph);
+            const bool ph_last_it   = (ext_it == max_ext_it - 1);
+            if (ph_converged) {
                 std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
-                // committing to dprops all the changes 
+            } else if (ph_last_it) {
+                std::cerr << "  WARNING: Phase field staggered loop did NOT converge after "
+                          << max_ext_it << " iterations at global step " << current_step
+                          << " (residual = " << std::scientific << std::setprecision(6)
+                          << res_ph_norm << "). Committing state anyway.\n";
+            }
+            if (ph_converged || ph_last_it) {
+                // committing to dprops all the changes
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                            
+
                             if (settings.update_particle_volume) {
                                 const double d_exx = strain_state.exx[ip]  - ptcls.dprops["eps_xx_p"][ip];
                                 const double d_eyy = strain_state.eyy[ip]  - ptcls.dprops["eps_yy_p"][ip];
@@ -655,9 +714,9 @@ int main(int argc, char** argv) {
                             ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
 
                             ptcls.dprops["H_p"][ip] = history_state.h[ip];
-                        }                
+                        }
                 break;
-            }            
+            }
         }
         add_timing("external_loop_total", t_ext_loop_start);
 
@@ -669,6 +728,56 @@ int main(int argc, char** argv) {
         ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
+
+        // ── ESCAPE DIAGNOSTIC ──────────────────────────────────────────────
+        // Print info for every particle with ph_field_p below the watch threshold.
+        // Helps identify whether large motion comes from grid interpolation,
+        // penalty BC, or a specific neighbour node.
+        {
+            constexpr double WATCH_C   = 0.3;   // phase-field threshold to watch
+            constexpr double WATCH_DU  = 1e-7;  // minimum |Du| worth printing
+            const auto& ph  = ptcls.dprops.at("ph_field_p");
+            const auto& DUX = ptcls.dprops.at("Dux_p");
+            const auto& DUY = ptcls.dprops.at("Duy_p");
+            const auto& Dux_g = grid_vars.at("Dux");
+            const auto& Duy_g = grid_vars.at("Duy");
+            const auto& wbc_x = ptcls.iprops.at("weak_bc_x");
+            const auto& wbc_y = ptcls.iprops.at("weak_bc_y");
+
+            bool header_printed = false;
+            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                if (ph[ip] >= WATCH_C) continue;
+                const double du_mag = std::hypot(DUX[ip], DUY[ip]);
+                if (du_mag < WATCH_DU) continue;
+
+                if (!header_printed) {
+                    std::cout << "\n  [ESCAPE-DIAG] step=" << current_step
+                              << "  (ph<" << WATCH_C << ", |Du|>" << WATCH_DU << ")\n"
+                              << "  ip        x          y       ph_field"
+                              << "    Dux_p      Duy_p    wbc_x wbc_y"
+                              << "  | node_Dux(n0..n3)   node_Duy(n0..n3)\n";
+                    header_printed = true;
+                }
+
+                std::cout << "  " << std::setw(6) << ip
+                          << "  " << std::fixed << std::setprecision(5) << ptcls.x[ip]
+                          << "  " << ptcls.y[ip]
+                          << "  " << std::scientific << std::setprecision(3) << ph[ip]
+                          << "  " << DUX[ip] << "  " << DUY[ip]
+                          << "  " << wbc_x[ip] << "  " << wbc_y[ip]
+                          << "  |";
+
+                auto icell = ptcls.grid[ptcls.ptcl_to_grd[ip]];
+                for (int in = 0; in < 4; ++in) {
+                    idx_t gn = icell.gt(in);
+                    std::cout << "  (" << std::scientific << std::setprecision(2)
+                              << Dux_g[gn] << "," << Duy_g[gn] << ")";
+                }
+                std::cout << "\n";
+            }
+            if (header_printed) std::cout << "\n";
+        }
+        // ── END ESCAPE DIAGNOSTIC ──────────────────────────────────────────
 
         const auto t_loadpath_total_start = clock::now();
         {
@@ -809,7 +918,7 @@ int main(int argc, char** argv) {
         }
       
         // Export simulation results for visualization:
-        // normal cadence outside the interval, every step inside [Tstart, Tstop].
+        // Inside [tstart, tstop] use export_window_every cadence; outside use export_every_steps.
         double t_io_export_s = 0.0;
         const bool has_every_step_window =
             (settings.export_every_step_tstart >= 0) &&
@@ -818,9 +927,9 @@ int main(int argc, char** argv) {
             has_every_step_window &&
             (current_step >= settings.export_every_step_tstart) &&
             (current_step <= settings.export_every_step_tstop);
-        const bool export_now =
-            in_every_step_window ||
-            ((current_step - settings.start_step) % settings.export_every_steps == 0);
+        const bool export_now = in_every_step_window
+            ? ((current_step - settings.export_every_step_tstart) % settings.export_window_every == 0)
+            : ((current_step - settings.start_step) % settings.export_every_steps == 0);
 
         if (export_now) {
             const auto t_io_export_start = clock::now();
@@ -860,7 +969,9 @@ int main(int argc, char** argv) {
                                      bc_info,
                                      bc_info_val,
                                      jfile["grid_properties"],
-                                     current_step);
+                                     current_step,
+                                     F_load_top_accumulated,
+                                     F_load_from_int_accumulated);
         }
         const auto t_io_restart_step_end = clock::now();
         const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();
