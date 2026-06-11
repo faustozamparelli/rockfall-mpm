@@ -54,7 +54,7 @@ struct UserSettings {
     double tol_ph = 1.0e-6;
     double tol_el = 1.0e-5;
 
-    int start_step = 5990;
+    int start_step = 0;
     bool update_particle_volume = true;
 };
 
