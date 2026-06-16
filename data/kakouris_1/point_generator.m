@@ -45,8 +45,8 @@ PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 1e-3, 'energy_releas
 % Calculate discretization
 domain_width = DOMAIN.max_x - DOMAIN.min_x;
 domain_height = DOMAIN.max_y - DOMAIN.min_y;
-cells_x = round(domain_width / target_cell_size);
-cells_y = round(domain_height / target_cell_size);
+cells_x = round(domain_width / target_cell_size)+1;
+cells_y = round(domain_height / target_cell_size)+1;
 hx = domain_width / cells_x;
 hy = domain_height / cells_y;
 
@@ -99,20 +99,9 @@ if NOTCH.enabled
     tol = 1e-12;
     x_center = DOMAIN.min_x + 0.5 * DOMAIN.sizex;
 
-    x_left = Xc - 0.5 * hx;
-    x_right = Xc + 0.5 * hx;
-    y_bottom = Yc - 0.5 * hy;
-    y_top = Yc + 0.5 * hy;
-
-    has_vertex_on_notch_y = (abs(y_bottom - NOTCH.y_location) < tol) | ...
-                            (abs(y_top - NOTCH.y_location) < tol);
-    in_left_half = x_right <= (x_center + tol);
-    notch_cells = has_vertex_on_notch_y & in_left_half;
-
-    % Map each generated particle to its parent cell and remove particles
-    % that belong to notch cells.
-    cell_id = repmat((1:nCells)', 1, nq);
-    particle_keep = ~notch_cells(cell_id(:));
+    ydist=abs(mat_points(:,2)-NOTCH.y_location);
+    mask=(ydist==min(ydist)) & (mat_points(:,1)<x_center);
+    particle_keep=~mask;
 
     mat_points = mat_points(particle_keep, :);
     gauss_weights = gauss_weights(particle_keep);

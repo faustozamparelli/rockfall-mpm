@@ -39,9 +39,9 @@ struct UserSettings {
     int n_time_it = 7000;
     int n_ext_it = 1;
     int n_int_it = 100;
-    int export_every_steps = 100;
-    int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_steps = 100;
+    int export_every_steps = 1;
+    int export_window_every = 1;       // cadence inside [tstart, tstop]; 1 = every step
+    int restart_every_steps = 10;
     int export_every_step_tstart = 5800;
     int export_every_step_tstop = 7000;
     int restart_every_step_tstart = -1;
@@ -49,9 +49,9 @@ struct UserSettings {
     double boundary_alpha = 3.0;
     double node_activation_alpha = 0;
     double elasticity_diag_reg   = 1e-12; // regularization added to every K_el diagonal entry
-    double phasefield_diag_reg   = 0.0;  // regularization added to every K_ph diagonal entry
+    double phasefield_diag_reg   = 1e-12;  // regularization added to every K_ph diagonal entry
 
-    double tol_ph = 1.0e-6;
+    double tol_ph = 1.0e-4;
     double tol_el = 1.0e-5;
 
     int start_step = 0;

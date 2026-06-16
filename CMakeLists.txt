@@ -79,3 +79,23 @@ if (TARGET SuiteSparse::umfpack)
 else()
     target_link_libraries(${PROJECT_NAME} PRIVATE umfpack amd colamd suitesparseconfig)
 endif()
+
+# --- FEM reference executable ---
+set(FEM_SOURCES
+    ${PROJECT_SOURCE_DIR}/src/main_fem.cpp
+    ${PROJECT_SOURCE_DIR}/src/ElasticityAssemblerFEM.cpp
+    ${PROJECT_SOURCE_DIR}/src/PhaseFieldAssemblerFEM.cpp
+    ${PROJECT_SOURCE_DIR}/src/LinearSolver.cpp
+)
+
+add_executable(TWINFALL_FEM ${FEM_SOURCES} ${LIB_SOURCES})
+
+target_link_libraries(TWINFALL_FEM PRIVATE Eigen3::Eigen)
+target_link_libraries(TWINFALL_FEM PRIVATE ZLIB::ZLIB)
+target_link_libraries(TWINFALL_FEM PRIVATE CGAL::CGAL)
+
+if (TARGET SuiteSparse::umfpack)
+    target_link_libraries(TWINFALL_FEM PRIVATE SuiteSparse::umfpack)
+else()
+    target_link_libraries(TWINFALL_FEM PRIVATE umfpack amd colamd suitesparseconfig)
+endif()
