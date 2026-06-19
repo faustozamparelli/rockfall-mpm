@@ -39,9 +39,9 @@ struct UserSettings {
     int n_time_it = 7000;
     int n_ext_it = 1;
     int n_int_it = 100;
-    int export_every_steps = 1;
-    int export_window_every = 1;       // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_steps = 10;
+    int export_every_steps = 100;
+    int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
+    int restart_every_steps = 100;
     int export_every_step_tstart = 5800;
     int export_every_step_tstop = 7000;
     int restart_every_step_tstart = -1;
