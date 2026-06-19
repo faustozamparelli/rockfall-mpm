@@ -267,11 +267,13 @@ void ElasticityAssembler::compute_constitutive_matrices(
             Pplus.setZero();
             if (std::abs(lambda1 - lambda2) < 1e-12) {
             
-                // if the eigenvalues are positive, we can set Pplus to the identity matrix, otherwise we leave it to zero
+                // if the eigenvalues are positive, P+ equals the engineering
+                // identity I_eng = diag(1,1,1/2) (the stress-tangent operator P+_D),
+                // otherwise we leave it to zero
                 if (lambda1>0){
                     Pplus(0,0) = 1.0;
                     Pplus(1,1) = 1.0;
-                    Pplus(2,2) = 1.0; 
+                    Pplus(2,2) = 0.5;
                 }
             } 
             else {
@@ -299,10 +301,12 @@ void ElasticityAssembler::compute_constitutive_matrices(
                 Y3=(heaviside(lambda1)*N1_M3)*N1 + (heaviside(lambda2)*N2_M3)*N2+alpha*S_M3*S;
 
 
-                //assemble Pplus matrix     Pplus(:,j)=[Yj(0,0); Yj(1,1); 2*Yj(0,1)] for j=1,2,3
+                // assemble P+_D (the stress-tangent operator): row 3 uses the
+                // TENSOR shear (no factor 2). The factor 2 would give P+_strain,
+                // which doubles sigma_xy and makes D non-symmetric.
                 Pplus(0,0)= Y1(0,0); Pplus(0,1)= Y1(1,1); Pplus(0,2)= Y1(0,1);
                 Pplus(1,0)= Y2(0,0); Pplus(1,1)= Y2(1,1); Pplus(1,2)= Y2(0,1);
-                Pplus(2,0)= 2*Y3(0,0); Pplus(2,1)= 2*Y3(1,1); Pplus(2,2)= 2*Y3(0,1);    
+                Pplus(2,0)= Y3(0,0); Pplus(2,1)= Y3(1,1); Pplus(2,2)= Y3(0,1);
             }
 
             //Define constitutive matrix
@@ -320,7 +324,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
         
             Eigen::Matrix3d Dpos, Dneg;
             Dpos = lambda * heaviside(trace) * K + 2.0 * mu * Pplus;
-            Dneg = lambda * (1.0 - heaviside(trace)) * K + 2.0 * mu * (I_3 - Pplus);
+            Dneg = lambda * (1.0 - heaviside(trace)) * K + 2.0 * mu * (I_eng - Pplus);
 
             D = g*Dpos + Dneg; // Degraded constitutive matrix
         }
