@@ -36,7 +36,7 @@ BOUNDARY_W = struct('set_top_x',false, 'value_top_x', 0,...
 NOTCH = struct('enabled',true, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
 
 % Phase field parameters (for fracture mechanics)
-PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 1e-3, 'energy_release', 2.7e-3);
+PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 0, 'energy_release', 2.7e-3);
 
 %% =============================================================================
 %%                           COMPUTATION

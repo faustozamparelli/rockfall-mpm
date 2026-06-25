@@ -61,8 +61,6 @@ struct ParticleHistoryState {
 
 class ElasticityAssembler {
 public:
-    int last_correction_count = 0; // particles with 0 < l2 < heaviside_eps per last constitutive call
-
     // Constructor
     ElasticityAssembler();
     
@@ -88,8 +86,7 @@ public:
     // Computes the DOF mapping
     ElasticityDOFMapping compute_elasticity_dof_mapping(particles_t& p,
         const std::map<std::string, std::vector<int>>& node_info,
-        const std::map<std::string, std::vector<double>>& node_info_val,
-        double node_activation_alpha);
+        const std::map<std::string, std::vector<double>>& node_info_val);
     
     // Maps from grid node and component to global DOF index
     idx_t grid_to_dof_mapping(

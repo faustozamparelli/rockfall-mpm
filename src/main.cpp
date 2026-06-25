@@ -39,7 +39,7 @@ struct UserSettings {
     int n_time_it = 7000;
     int n_ext_it = 1;
     int n_int_it = 100;
-    int export_every_steps = 100;
+    int export_every_steps = 1;
     int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
     int restart_every_steps = 100;
     int export_every_step_tstart = 5800;
@@ -47,9 +47,8 @@ struct UserSettings {
     int restart_every_step_tstart = -1;
     int restart_every_step_tstop  = -1;
     double boundary_alpha = 3.0;
-    double node_activation_alpha = 0;
-    double elasticity_diag_reg   = 1e-12; // regularization added to every K_el diagonal entry
-    double phasefield_diag_reg   = 1e-12;  // regularization added to every K_ph diagonal entry
+    double elasticity_diag_reg   = 0; // regularization added to every K_el diagonal entry
+    double phasefield_diag_reg   = 0;  // regularization added to every K_ph diagonal entry
 
     double tol_ph = 1.0e-4;
     double tol_el = 1.0e-5;
@@ -245,7 +244,6 @@ int main(int argc, char** argv) {
               << "Save restart every: " << settings.restart_every_steps << " step(s)\n"
               << "Save restart every-step window: [" << settings.restart_every_step_tstart
               << ", " << settings.restart_every_step_tstop << "]\n"
-              << "Node activation alpha (V_I threshold): " << settings.node_activation_alpha << "\n"
               << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n"
               << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n";
 
@@ -330,14 +328,6 @@ int main(int argc, char** argv) {
     if (res_el_is_new) res_el_out << "step,ext_it,int_it,res_norm\n";
     if (res_ph_is_new) res_ph_out << "step,ext_it,res_norm\n";
 
-    // Log when the Heaviside deadband correction is active
-    const std::string corr_file = settings.data_dir + "heaviside_correction.csv";
-    const bool corr_is_new = !std::filesystem::exists(corr_file);
-    std::ofstream corr_out(corr_file, std::ios::app);
-    if (corr_is_new) corr_out << "step,int_it,correction_count\n";
-
-
-
     // Write the zero initial entry only for a fresh run (not a restart).
     // On restart the CSV already contains data up to start_step.
     if (settings.start_step == 0) {
@@ -382,7 +372,7 @@ int main(int argc, char** argv) {
 
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         const auto t_dof_el_start = clock::now();
-        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val, settings.node_activation_alpha);
+        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val);
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
@@ -463,10 +453,6 @@ int main(int argc, char** argv) {
                 c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
 
-                // Clamp to [0,1]: the analytical solution is non-negative but the
-                // Laplacian term can push near-crack nodes slightly below zero.
-                c = c.cwiseMax(1e-12).cwiseMin(1.0);
-
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
                 exportEigenToCSV(K_ph, prefix + "_K.csv");
                 exportEigenToCSV(f_ph, prefix + "_f.csv");
@@ -538,34 +524,6 @@ int main(int argc, char** argv) {
                     Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.data_dir);
                     add_timing("elasticity_linear_solve", t_el_solve_start);
 
-                    // ── MATRIX DIAGNOSTIC: K diagonal vs residual at cracked nodes ──
-                    // For every particle with c < 0.3 whose nodes produce non-trivial
-                    // du, print K_diag / residual / du / res÷K_diag for each free DOF.
-                    // Also reports global K diagonal range as a cheap conditioning proxy.
-                    // Reveals whether runaway comes from near-zero physical stiffness
-                    // (g(c)²→0) or from diag_reg being the only floor.
-                    if (current_step >= 5890) {
-                        const Eigen::VectorXd K_diag_vec = K_el.diagonal();
-
-                        // Free DOFs: [0, ndofs.x+ndofs.y); Dirichlet DOFs: remainder.
-                        // Dirichlet rows are explicitly set to 1.0 — separating them
-                        // avoids masking the physical minimum with that sentinel value.
-                        const idx_t n_free = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
-                        Eigen::Index kd_free_min_dof = 0;
-                        double kd_free_min = K_diag_vec.head(n_free).minCoeff(&kd_free_min_dof);
-                        double kd_free_max = K_diag_vec.head(n_free).maxCoeff();
-                        double kd_dir_min  = K_diag_vec.tail(EL_dof_map.total_size - n_free).minCoeff();
-                        std::cout << "  [MATRIX-DIAG] step=" << current_step
-                                  << " int_it=" << (int_it + 1)
-                                  << "  free K_diag: min=" << std::scientific << std::setprecision(3)
-                                  << kd_free_min << " (dof " << kd_free_min_dof << ")"
-                                  << "  max=" << kd_free_max
-                                  << "  proxy_cond=" << kd_free_max / std::max(kd_free_min, 1e-300)
-                                  << "  | dirichlet min=" << kd_dir_min << "\n";
-
-                    }
-                    // ── END MATRIX DIAGNOSTIC ─────────────────────────────────────────
-
                     const auto t_update_start = clock::now();
 
                     // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
@@ -576,9 +534,6 @@ int main(int argc, char** argv) {
 
                     // 4f.1) Recompute constitutive matrices with updated strain state
                     EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
-                    if (EL_assembler.last_correction_count > 0)
-                        corr_out << current_step << "," << int_it << ","
-                                 << EL_assembler.last_correction_count << "\n";
 
                     // 4g) Compute stress state from strain state
                     EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
