@@ -31,30 +31,30 @@ struct UserSettings {
     bool enable_boundary_tracking = false;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p"};
-    std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g"};
+    std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g", "ph_field_g"};
 
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 7000;
+    int n_time_it = 5000;
     int n_ext_it = 1;
     int n_int_it = 100;
     int export_every_steps = 1;
-    int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_steps = 100;
-    int export_every_step_tstart = 5800;
-    int export_every_step_tstop = 7000;
+    int export_window_every = 1;       // cadence inside [tstart, tstop]; 1 = every step
+    int restart_every_steps = 10;
+    int export_every_step_tstart = 9000;
+    int export_every_step_tstop = 10000;
     int restart_every_step_tstart = -1;
     int restart_every_step_tstop  = -1;
     double boundary_alpha = 3.0;
     double elasticity_diag_reg   = 0; // regularization added to every K_el diagonal entry
     double phasefield_diag_reg   = 0;  // regularization added to every K_ph diagonal entry
 
-    double tol_ph = 1.0e-4;
+    double tol_ph = 1.0e-5;
     double tol_el = 1.0e-5;
 
-    int start_step = 0;
-    bool update_particle_volume = true;
+    int start_step = 9300;
+    bool update_particle_volume = false;
 };
 
 struct TimingBreakdown {
@@ -453,6 +453,10 @@ int main(int argc, char** argv) {
                 c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.data_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
 
+                // Clamp to [0,1]: the analytical solution is non-negative but the
+                // Laplacian term can push near-crack nodes slightly below zero.
+                c = c.cwiseMax(1e-12).cwiseMin(1.0);
+
                 /*std::string prefix = dataDir + "phase_field_time" + std::to_string(time_it) + "_ext" + std::to_string(ext_it);
                 exportEigenToCSV(K_ph, prefix + "_K.csv");
                 exportEigenToCSV(f_ph, prefix + "_f.csv");
@@ -516,9 +520,9 @@ int main(int argc, char** argv) {
                     add_timing("elasticity_stiffness_assembly", t_k_start);
                     
                     K_el += K_penalty;
-                    
 
-                    
+
+
                     // 4d) Solve linear system K * du = res_u
                     const auto t_el_solve_start = clock::now();
                     Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.data_dir);
@@ -683,56 +687,6 @@ int main(int argc, char** argv) {
         ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
         add_timing("g2p_displacement", t_g2p_du_start);
-
-        // ── ESCAPE DIAGNOSTIC ──────────────────────────────────────────────
-        // Print info for every particle with ph_field_p below the watch threshold.
-        // Helps identify whether large motion comes from grid interpolation,
-        // penalty BC, or a specific neighbour node.
-        {
-            constexpr double WATCH_C   = 0.3;   // phase-field threshold to watch
-            constexpr double WATCH_DU  = 1e-7;  // minimum |Du| worth printing
-            const auto& ph  = ptcls.dprops.at("ph_field_p");
-            const auto& DUX = ptcls.dprops.at("Dux_p");
-            const auto& DUY = ptcls.dprops.at("Duy_p");
-            const auto& Dux_g = grid_vars.at("Dux");
-            const auto& Duy_g = grid_vars.at("Duy");
-            const auto& wbc_x = ptcls.iprops.at("weak_bc_x");
-            const auto& wbc_y = ptcls.iprops.at("weak_bc_y");
-
-            bool header_printed = false;
-            for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                if (ph[ip] >= WATCH_C) continue;
-                const double du_mag = std::hypot(DUX[ip], DUY[ip]);
-                if (du_mag < WATCH_DU) continue;
-
-                if (!header_printed) {
-                    std::cout << "\n  [ESCAPE-DIAG] step=" << current_step
-                              << "  (ph<" << WATCH_C << ", |Du|>" << WATCH_DU << ")\n"
-                              << "  ip        x          y       ph_field"
-                              << "    Dux_p      Duy_p    wbc_x wbc_y"
-                              << "  | node_Dux(n0..n3)   node_Duy(n0..n3)\n";
-                    header_printed = true;
-                }
-
-                std::cout << "  " << std::setw(6) << ip
-                          << "  " << std::fixed << std::setprecision(5) << ptcls.x[ip]
-                          << "  " << ptcls.y[ip]
-                          << "  " << std::scientific << std::setprecision(3) << ph[ip]
-                          << "  " << DUX[ip] << "  " << DUY[ip]
-                          << "  " << wbc_x[ip] << "  " << wbc_y[ip]
-                          << "  |";
-
-                auto icell = ptcls.grid[ptcls.ptcl_to_grd[ip]];
-                for (int in = 0; in < 4; ++in) {
-                    idx_t gn = icell.gt(in);
-                    std::cout << "  (" << std::scientific << std::setprecision(2)
-                              << Dux_g[gn] << "," << Duy_g[gn] << ")";
-                }
-                std::cout << "\n";
-            }
-            if (header_printed) std::cout << "\n";
-        }
-        // ── END ESCAPE DIAGNOSTIC ──────────────────────────────────────────
 
         const auto t_loadpath_total_start = clock::now();
         {

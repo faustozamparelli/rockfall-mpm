@@ -340,7 +340,7 @@ void ElasticityAssembler::compute_History_Field(
     ParticleStrainState& strain_state,
     bool is_plane_stress,
     ParticleHistoryState& history_state) {
-    
+
     const auto& Young_p = p.dprops.at("Young_p");
     const auto& Poisson_p = p.dprops.at("Poisson_p");
     const auto& k_p = p.dprops.at("k_p");
@@ -1015,7 +1015,7 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
         } else {
             // otherwise use the provided weak bcvals directly
             bc_x_val_p = bc_x_val[pid];
-            bc_y_val_p = bc_y_val_in;
+            bc_y_val_p =bc_y_val_in;
         }
 
         double penalty_x = bc_x_pp[pid];
