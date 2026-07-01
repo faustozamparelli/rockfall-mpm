@@ -36,24 +36,30 @@ struct UserSettings {
     std::string data_dir = "../data/kakouris_1/";
     std::string data_file = data_dir + "DATA.json";
 
-    int n_time_it = 5000;
+    int n_time_it = 7000;
     int n_ext_it = 1;
     int n_int_it = 100;
-    int export_every_steps = 1;
-    int export_window_every = 1;       // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_steps = 10;
-    int export_every_step_tstart = 9000;
-    int export_every_step_tstop = 10000;
-    int restart_every_step_tstart = -1;
-    int restart_every_step_tstop  = -1;
+    //---------------------------------
+    int export_every_steps = 1000;
+    int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
+    int export_every_step_tstart = 6000;
+    int export_every_step_tstop = 7000;
+    //------------------------------------
+    int restart_every_steps = 1000;
+    int restart_window_every = 100;      // cadence inside [tstart, tstop]; 1 = every step  
+    int restart_every_step_tstart = 6000;
+    int restart_every_step_tstop  = 7000;
+    //---------------------------------------
     double boundary_alpha = 3.0;
+    //-----------------------------------
     double elasticity_diag_reg   = 0; // regularization added to every K_el diagonal entry
     double phasefield_diag_reg   = 0;  // regularization added to every K_ph diagonal entry
 
     double tol_ph = 1.0e-5;
     double tol_el = 1.0e-5;
-
-    int start_step = 9300;
+    //-----------------------------------
+    int start_step = 0;
+    //-----------------------------------
     bool update_particle_volume = false;
 };
 
@@ -233,6 +239,7 @@ int main(int argc, char** argv) {
     settings.restart_every_steps  = std::max(1, settings.restart_every_steps);
     settings.export_every_steps   = std::max(1, settings.export_every_steps);
     settings.export_window_every  = std::max(1, settings.export_window_every);
+    settings.restart_window_every = std::max(1, settings.restart_window_every);
 
     std::cout << "Input file: " << settings.data_file << "\n"
               << "Steps this run: " << settings.n_time_it << "\n"
@@ -242,8 +249,9 @@ int main(int argc, char** argv) {
               << ", " << settings.export_every_step_tstop
               << "] every " << settings.export_window_every << " step(s)\n"
               << "Save restart every: " << settings.restart_every_steps << " step(s)\n"
-              << "Save restart every-step window: [" << settings.restart_every_step_tstart
-              << ", " << settings.restart_every_step_tstop << "]\n"
+              << "Save restart dense window: [" << settings.restart_every_step_tstart
+              << ", " << settings.restart_every_step_tstop
+              << "] every " << settings.restart_window_every << " step(s)\n"
               << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n"
               << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n";
 
@@ -867,9 +875,10 @@ int main(int argc, char** argv) {
             has_restart_window &&
             (current_step >= settings.restart_every_step_tstart) &&
             (current_step <= settings.restart_every_step_tstop);
-        const bool save_restart_now =
-            in_restart_window ||
-            ((current_step - settings.start_step) % settings.restart_every_steps == 0);
+        // Inside [tstart, tstop] use restart_window_every cadence; outside use restart_every_steps.
+        const bool save_restart_now = in_restart_window
+            ? ((current_step - settings.restart_every_step_tstart) % settings.restart_window_every == 0)
+            : ((current_step - settings.start_step) % settings.restart_every_steps == 0);
         if (save_restart_now) {
             const std::string current_restart_step_file = settings.data_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
             write_restart_checkpoint(current_restart_step_file,
