@@ -29,24 +29,26 @@ struct UserSettings {
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
+    bool load_direction = 0;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
-    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p"};
+    std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p"};
     std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g", "ph_field_g"};
 
-    std::string data_dir = "../data/kakouris_1/";
+    std::string data_dir = "../data/kakouris_2/";
     std::string data_file = data_dir + "DATA.json";
 
+    bool isMPM = 1;  // 0 for FEM; 1 for MPM
     int n_time_it = 7000;
-    int n_ext_it = 1;
+    int n_ext_it = 100;
     int n_int_it = 100;
     //---------------------------------
-    int export_every_steps = 1000;
+    int export_every_steps = 1;
     int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
     int export_every_step_tstart = 6000;
     int export_every_step_tstop = 7000;
     //------------------------------------
-    int restart_every_steps = 1000;
-    int restart_window_every = 100;      // cadence inside [tstart, tstop]; 1 = every step  
+    int restart_every_steps = 10;
+    int restart_window_every = 10;      // cadence inside [tstart, tstop]; 1 = every step
     int restart_every_step_tstart = 6000;
     int restart_every_step_tstop  = 7000;
     //---------------------------------------
@@ -55,7 +57,7 @@ struct UserSettings {
     double elasticity_diag_reg   = 0; // regularization added to every K_el diagonal entry
     double phasefield_diag_reg   = 0;  // regularization added to every K_ph diagonal entry
 
-    double tol_ph = 1.0e-5;
+    double tol_ph = 1.0e-6;
     double tol_el = 1.0e-5;
     //-----------------------------------
     int start_step = 0;
@@ -103,8 +105,8 @@ static void write_restart_checkpoint(const std::string& filename,
                                      const std::map<std::string, std::vector<double>>& bc_info_val,
                                      const nlohmann::json& grid_properties,
                                      int step,
-                                     double F_load_top_accumulated,
-                                     double F_load_from_int_accumulated)
+                                     double F_load_top_accumulated_x,
+                                     double F_load_top_accumulated_y)
 {
     nlohmann::json out;
     out["num_particles"] = ptcls.num_particles;
@@ -117,8 +119,11 @@ static void write_restart_checkpoint(const std::string& filename,
     if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
     out["grid_properties"] = grid_properties;
     out["saved_step"] = step;
-    out["F_load_top_accumulated"] = F_load_top_accumulated;
-    out["F_load_from_int_accumulated"] = F_load_from_int_accumulated;
+    // Only Method B's per-direction running sums are genuine accumulations across steps, so
+    // they are the only load-path state that must survive a restart. Method D (F_load_from_int)
+    // is recomputed each step from F_ext_0 + DF_int_converged and is intentionally not saved.
+    out["F_load_top_accumulated_x"] = F_load_top_accumulated_x;
+    out["F_load_top_accumulated_y"] = F_load_top_accumulated_y;
 
     std::ofstream outbuf(filename);
     if (!outbuf.is_open()) {
@@ -319,12 +324,18 @@ int main(int argc, char** argv) {
 
     TimingBreakdown cumulative_timing;
     int completed_steps = 0;
-    double F_load_top_accumulated =
-        (settings.start_step > 0 && jfile.contains("F_load_top_accumulated"))
-        ? jfile["F_load_top_accumulated"].get<double>() : 0.0;
-    double F_load_from_int_accumulated =
-        (settings.start_step > 0 && jfile.contains("F_load_from_int_accumulated"))
-        ? jfile["F_load_from_int_accumulated"].get<double>() : 0.0;
+    // Method B per-direction running sums: genuine accumulations, so they are restored from
+    // the checkpoint on a restart. Everything else below is recomputed each step.
+    double F_load_top_accumulated_x =
+        (settings.start_step > 0 && jfile.contains("F_load_top_accumulated_x"))
+        ? jfile["F_load_top_accumulated_x"].get<double>() : 0.0;
+    double F_load_top_accumulated_y =
+        (settings.start_step > 0 && jfile.contains("F_load_top_accumulated_y"))
+        ? jfile["F_load_top_accumulated_y"].get<double>() : 0.0;
+
+    // Direction-selected view of the Method B sum (for stdout/CSV). Derived each step from the
+    // per-direction sums above, so it starts at zero and is not itself persisted.
+    double F_load_top_accumulated = 0.0;
 
     // Open residual log files (append so restarts continue the same file)
     const std::string res_el_file = settings.data_dir + "residuals_elasticity.csv";
@@ -343,10 +354,8 @@ int main(int argc, char** argv) {
         const bool write_header = !std::filesystem::exists(lp_file);
         std::ofstream lp_out(lp_file, std::ios::app);
         if (write_header)
-            lp_out << "step,F_load_bottom,F_load_top,F_load_top_dof,F_load_old\n";
+            lp_out << "step,F_load,F_load_dof\n";
         lp_out << 0 << ","
-               << std::scientific << std::setprecision(10) << 0.0 << ","
-               << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << ","
                << std::scientific << std::setprecision(10) << 0.0 << "\n";
     }
@@ -447,6 +456,7 @@ int main(int argc, char** argv) {
         }
 
         // Save committed stress from previous step for incremental force computation
+        const std::vector<double> sigma_xx_old = ptcls.dprops.at("sigma_xx_p");
         const std::vector<double> sigma_yy_old = ptcls.dprops.at("sigma_yy_p");
         const std::vector<double> sigma_xy_old = ptcls.dprops.at("sigma_xy_p");
 
@@ -617,8 +627,8 @@ int main(int argc, char** argv) {
                                                  bc_info_val,
                                                  jfile["grid_properties"],
                                                  current_step,
-                                                 F_load_top_accumulated,
-                                                 F_load_from_int_accumulated);
+                                                 F_load_top_accumulated_x,
+                                                 F_load_top_accumulated_y);
                         std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
 
                         return 1;
@@ -697,11 +707,14 @@ int main(int argc, char** argv) {
         add_timing("g2p_displacement", t_g2p_du_start);
 
         const auto t_loadpath_total_start = clock::now();
-        {
-            const auto& bc_y_fixed   = bc_info.at("bc_y");
+        {   
             const auto& weak_bc_y_p  = ptcls.iprops.at("weak_bc_y");
+            const auto& weak_bc_x_p  = ptcls.iprops.at("weak_bc_x");
+
+            const auto& sigma_xx_new = ptcls.dprops.at("sigma_xx_p");
             const auto& sigma_yy_new = ptcls.dprops.at("sigma_yy_p");
             const auto& sigma_xy_new = ptcls.dprops.at("sigma_xy_p");
+            
             const auto& V_p_arr      = ptcls.dprops.at("V_p");
 
             // Assemble y internal force at each node from total and incremental stress.
@@ -709,53 +722,69 @@ int main(int argc, char** argv) {
             auto& f_inc_y_g = grid_vars["f_inc_y_g"];
             f_tot_y_g.assign(num_nodes, 0.0);
             f_inc_y_g.assign(num_nodes, 0.0);
+
+            auto& f_tot_x_g = grid_vars["f_tot_x_g"];
+            auto& f_inc_x_g = grid_vars["f_inc_x_g"];
+            f_tot_x_g.assign(num_nodes, 0.0);
+            f_inc_x_g.assign(num_nodes, 0.0);
+            
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                const double sxx   = sigma_xx_new[ip];
                 const double syy   = sigma_yy_new[ip];
                 const double sxy   = sigma_xy_new[ip];
+
+                const double d_sxx = sxx - sigma_xx_old[ip];
                 const double d_syy = syy - sigma_yy_old[ip];
                 const double d_sxy = sxy - sigma_xy_old[ip];
+
                 for (int inode = 0; inode < 4; ++inode) {
                     idx_t gnode = particle_Bmatrices[ip][inode].node;
                     const auto& B   = particle_Bmatrices[ip][inode].matrix;
-                    const double b11 = B(1, 1), b21 = B(2, 1);
+                    const double b00 = B(0, 0), b20 = B(2, 0), b11 = B(1, 1), b21 = B(2, 1);
                     f_tot_y_g[gnode] += (b11 * syy   + b21 * sxy)   * V_p_arr[ip];
                     f_inc_y_g[gnode] += (b11 * d_syy + b21 * d_sxy) * V_p_arr[ip];
+
+                    f_tot_x_g[gnode] += (b00 * sxx   + b20 * sxy)   * V_p_arr[ip];
+                    f_inc_x_g[gnode] += (b00 * d_sxx + b20 * d_sxy) * V_p_arr[ip];
+
                 }
             }
 
             // Collect nodes connected to top constrained particles (shared by Method B and old method)
             std::unordered_set<idx_t> top_nodes;
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                if (weak_bc_y_p[ip] != 1) continue;
+                if (weak_bc_y_p[ip] != 1 && weak_bc_x_p[ip] != 1) continue;
                 for (int inode = 0; inode < 4; ++inode)
                     top_nodes.insert(particle_Bmatrices[ip][inode].node);
             }
 
-            // Method A: total stress at bottom fixed nodes
-            F_load = 0.0;
-            for (idx_t inode = 0; inode < static_cast<idx_t>(num_nodes); ++inode) {
-                if (bc_y_fixed[inode] == 1)
-                    F_load += f_tot_y_g[inode];
-            }
 
             // Method B: incremental stress accumulated at top constrained nodes
-            double dF_top = 0.0;
-            for (idx_t gnode : top_nodes)
-                dF_top += f_inc_y_g[gnode];
-            F_load_top_accumulated += dF_top;
+            double dF_top_x = 0.0;
+            double dF_top_y = 0.0;
+            for (idx_t gnode : top_nodes) {
+                dF_top_y += f_inc_y_g[gnode];
+                dF_top_x += f_inc_x_g[gnode];
+            }
+            F_load_top_accumulated_y += dF_top_y;
+            F_load_top_accumulated_x += dF_top_x;
 
             // Method D: total internal force at top-row nodes from converged DOF vector
             // F_int_total = F_ext_0 + DF_int_converged (by equilibrium at previous step)
             double F_load_from_int = 0.0;
+            double F_load_from_int_x = 0.0;
+            double F_load_from_int_y = 0.0;
             const Eigen::VectorXd F_int_total = F_ext_0 + DF_int_converged;
 
             for (idx_t gnode : top_nodes) {
                 if (EL_dof_map.pivot.y[gnode] == 0) continue; // inactive node: no DOF, skip
                 const idx_t dof_y = EL_assembler.grid_to_dof_mapping(gnode, 1, EL_dof_map);
-                F_load_from_int += F_int_total[dof_y];
+                const idx_t dof_x = EL_assembler.grid_to_dof_mapping(gnode, 0, EL_dof_map);
+                F_load_from_int_y += F_int_total[dof_y];
+                F_load_from_int_x += F_int_total[dof_x];
             }
-            F_load_from_int_accumulated += F_load_from_int;
 
+            /*
             // Method old    : total stress at top constrained PARTICLE        
             double F_load_old = 0.0;
             const auto& wbc_y     = ptcls.iprops.at("weak_bc_y");
@@ -767,7 +796,8 @@ int main(int argc, char** argv) {
             const auto& sigma_yy  = ptcls.dprops.at("sigma_yy_p");
             const auto& sigma_xy  = ptcls.dprops.at("sigma_xy_p");
             const auto& V_p       = ptcls.dprops.at("V_p");
-            /*for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            /* UNCOMMENT THIS FOR X DIRECTION*/
+            /* for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_x[ip] == 1 && wbc_x_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_x = σ_xx * nx + σ_xy * ny
                     double nx, ny;
@@ -779,8 +809,9 @@ int main(int argc, char** argv) {
                     }
                     F_load += (sigma_xx[ip] * nx + sigma_xy[ip] * ny) * std::sqrt(V_p[ip]);
                 }
-            }*/
+            } */
 
+            /*
             for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                 if (wbc_y[ip] == 1 && wbc_y_val[ip] > 0.0) {
                     // traction y-component: (σ · n)_y = σ_xy * nx + σ_yy * ny
@@ -794,36 +825,44 @@ int main(int argc, char** argv) {
                     F_load_old += (sigma_xy[ip] * nx + sigma_yy[ip] * ny) * std::sqrt(V_p[ip]);
                 }
             }
+            */
 
-            std::cout << "  F_load bottom (total stress):      "
-                      << std::scientific << std::setprecision(6) << -F_load << "\n";
+            if (settings.load_direction==1){
+                F_load_top_accumulated = F_load_top_accumulated_y;
+                F_load_from_int = F_load_from_int_y;
+            } else if (settings.load_direction==0){
+                F_load_top_accumulated = F_load_top_accumulated_x;
+                F_load_from_int = F_load_from_int_x;
+            };
+
+
+
+
             std::cout << "  F_load top    (incremental accum): "
                       << std::scientific << std::setprecision(6) << F_load_top_accumulated << "\n";
             std::cout << "  F_load top    (DOF vector):        "
                       << std::scientific << std::setprecision(6) << F_load_from_int << "\n";
-            std::cout << "  F_load old    (total at top nodes):"
-                      << std::scientific << std::setprecision(6) << F_load_old << "\n";
-
+            
             const std::string lp_file = settings.data_dir + "load_path_diagram.csv";
             const bool write_header = !std::filesystem::exists(lp_file);
             std::ofstream lp_out(lp_file, std::ios::app);
             if (write_header)
-                lp_out << "step,F_load_bottom,F_load_top,F_load_top_dof,F_load_old\n";
+                lp_out << "step,F_load,F_load_dof\n";
             lp_out << current_step << ","
-                   << std::scientific << std::setprecision(10) << -F_load << ","
                    << std::scientific << std::setprecision(10) << F_load_top_accumulated << ","
-                   << std::scientific << std::setprecision(10) << F_load_from_int_accumulated << ","
-                   << std::scientific << std::setprecision(10) << F_load_old << "\n";
+                   << std::scientific << std::setprecision(10) << F_load_from_int << "\n";
         }
         add_timing("load_path_total", t_loadpath_total_start);
 
-        // Update particle positions using stepper
-        const auto t_stepper_start = clock::now();
-        stepper step(ptcls.x, ptcls.y, ptcls.dprops["Dux_p"], ptcls.dprops["Duy_p"]);
-        for (size_t p = 0; p < ptcls.num_particles; ++p) {
-            step(p);
+        if (settings.isMPM) {
+            // Update particle positions using stepper
+            const auto t_stepper_start = clock::now();
+            stepper step(ptcls.x, ptcls.y, ptcls.dprops["Dux_p"], ptcls.dprops["Duy_p"]);
+            for (size_t p = 0; p < ptcls.num_particles; ++p) {
+                step(p);
+            }
+            add_timing("particle_position_update", t_stepper_start);
         }
-        add_timing("particle_position_update", t_stepper_start);
 
         // Track boundary edges using alpha-shape and compute normals (optional)
         if (settings.enable_boundary_tracking) {
@@ -854,14 +893,6 @@ int main(int argc, char** argv) {
                 export_boundary_vtp(ptcls, boundary_edges, boundary_normals_per_particle, settings.data_dir, current_step, "time");
             }
             export_data(ptcls, grid_vars, settings.data_dir, current_step, "time", settings.particle_fields_to_export, settings.particle_export_format, settings.grid_fields_to_export, true);
-            // Export damage (= 1 - ph_field) for particles above threshold
-            if (settings.is_phase_field) {
-                const auto& ph = ptcls.dprops.at("ph_field_p");
-                std::vector<double> damage(ptcls.num_particles);
-                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip)
-                    damage[ip] = 1.0 - ph[ip];
-                export_threshold_vtp(ptcls, damage, "damage", 1e-1, settings.data_dir, current_step, "time");
-            }
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
@@ -888,8 +919,8 @@ int main(int argc, char** argv) {
                                      bc_info_val,
                                      jfile["grid_properties"],
                                      current_step,
-                                     F_load_top_accumulated,
-                                     F_load_from_int_accumulated);
+                                     F_load_top_accumulated_x,
+                                     F_load_top_accumulated_y);
         }
         const auto t_io_restart_step_end = clock::now();
         const double t_io_restart_step_s = sec(t_io_restart_step_end - t_io_restart_step_start).count();

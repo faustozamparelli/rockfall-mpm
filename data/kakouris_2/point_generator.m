@@ -25,8 +25,8 @@ BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
 BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 1e-5,...
-    'set_top_y',true, 'value_top_y', 0,...
-    'fix_bottom_x',true, 'fix_bottom_y',true, ...
+    'set_top_y',false, 'value_top_y', 0,...
+    'fix_bottom_x',false, 'fix_bottom_y',false, ...
     'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
     'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
     'set_notch_upper_y', false, 'value_notch_upper_y', 0.0, ...
@@ -128,6 +128,19 @@ y_g = GRID.min_y : GRID.hy : GRID.max_y;
 
 strong_bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
 strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+
+tol_bc = 1e-4;
+if BOUNDARY_S.fix_bottom_x
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_x(bottom_nodes) = int32(1);
+    strong_bc_x_val(bottom_nodes) = 0;
+end
+if BOUNDARY_S.fix_bottom_y
+    bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x) ;
+    strong_bc_y(bottom_nodes) = int32(1);
+    strong_bc_y_val(bottom_nodes) = 0;
+end
+
 
 weak_bc_x = int64(zeros(NP,1));
 weak_bc_y = int64(zeros(NP,1));

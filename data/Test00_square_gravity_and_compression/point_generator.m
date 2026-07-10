@@ -55,7 +55,7 @@ TOWER_SEPARATION = struct(...
     'x_front', 280);                         % X-position of front face of gap [m]
 
 % Phase field parameters (for fracture mechanics)
-PHASE_FIELD = struct('length_scale', 0.3, 'degradation', 0, 'energy_release', 0.7);
+PHASE_FIELD = struct('length_scale', 1, 'degradation', 0, 'energy_release', 1);
 
 %% =============================================================================
 %%                           COMPUTATION
