@@ -25,7 +25,9 @@ BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true);
 
 % Weakly imposed boundary conditions (displacement prescribed on particles)
 BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 1e-5,...
-    'set_top_y',false, 'value_top_y', 0,...
+    'set_top_y',true, 'value_top_y', 0,...
+    'set_left_y',true, 'value_left_y', 0,...
+    'set_right_y',true, 'value_right_y', 0,...
     'fix_bottom_x',false, 'fix_bottom_y',false, ...
     'set_notch_upper_x', false, 'value_notch_upper_x', 0.0, ...
     'set_notch_lower_x', false, 'value_notch_lower_x', 0.0, ...
@@ -170,6 +172,22 @@ if BOUNDARY_W.fix_bottom_y
     weak_bc_y(mat_points(:,2)==min(mat_points(:,2)))=int64(1);
     weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),1)=0;
     weak_bc_y_val(mat_points(:,2)==min(mat_points(:,2)),2)=BOUNDARY_W.penalty_parameter;
+end
+
+% Lateral edges: u_y = 0 (Miehe/Kakouris shear test enforces vertical
+% restraint on the whole outer boundary, not just top and bottom).
+if BOUNDARY_W.set_left_y
+    left_edge = (mat_points(:,1)==min(mat_points(:,1)));
+    weak_bc_y(left_edge)=int64(1);
+    weak_bc_y_val(left_edge,1)=BOUNDARY_W.value_left_y;
+    weak_bc_y_val(left_edge,2)=BOUNDARY_W.penalty_parameter;
+end
+
+if BOUNDARY_W.set_right_y
+    right_edge = (mat_points(:,1)==max(mat_points(:,1)));
+    weak_bc_y(right_edge)=int64(1);
+    weak_bc_y_val(right_edge,1)=BOUNDARY_W.value_right_y;
+    weak_bc_y_val(right_edge,2)=BOUNDARY_W.penalty_parameter;
 end
 
 % Optional weak BCs on notch (fracture) walls

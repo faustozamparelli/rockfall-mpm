@@ -29,7 +29,7 @@ struct UserSettings {
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
-    bool load_direction = 1;
+    bool load_direction = 0;
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p"};
     std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g", "ph_field_g"};
@@ -39,7 +39,7 @@ struct UserSettings {
 
     bool isMPM = 1;  // 0 for FEM; 1 for MPM
     int n_time_it = 7000;
-    int n_ext_it = 1;
+    int n_ext_it = 100;
     int n_int_it = 100;
     //---------------------------------
     int export_every_steps = 1;
