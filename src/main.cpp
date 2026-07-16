@@ -39,18 +39,18 @@ struct UserSettings {
 
     bool isMPM = 1;  // 0 for FEM; 1 for MPM
     int n_time_it = 7000;
-    int n_ext_it = 100;
+    int n_ext_it = 1;
     int n_int_it = 100;
     //---------------------------------
-    int export_every_steps = 1;
+    int export_every_steps = 100;
     int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
-    int export_every_step_tstart = 6000;
+    int export_every_step_tstart = 5400;
     int export_every_step_tstop = 7000;
     //------------------------------------
-    int restart_every_steps = 10;
+    int restart_every_steps = 100;
     int restart_window_every = 10;      // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_step_tstart = 6000;
-    int restart_every_step_tstop  = 7000;
+    int restart_every_step_tstart = -1;
+    int restart_every_step_tstop  = -1;
     //---------------------------------------
     double boundary_alpha = 3.0;
     //-----------------------------------

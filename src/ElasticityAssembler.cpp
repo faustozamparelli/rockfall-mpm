@@ -229,8 +229,9 @@ void ElasticityAssembler::compute_constitutive_matrices(
 
             // eigenvalues of strain tensor
             double trace = exx + eyy;
-            double det = exx * eyy - (gxy * gxy) / 4.0;
-            double discrim = trace * trace - 4.0 * det;
+            // equivalent to trace^2 - 4*det, but that form cancels catastrophically
+            // for exx ~ eyy and can go negative, giving NaN from the sqrt below
+            double discrim = (exx - eyy) * (exx - eyy) + gxy * gxy;
             double lambda1 = 0.5 * (trace + std::sqrt(discrim));
             double lambda2 = 0.5 * (trace - std::sqrt(discrim));
 
@@ -240,8 +241,16 @@ void ElasticityAssembler::compute_constitutive_matrices(
                 v1 << lambda1 - eyy, gxy / 2.0;
                 v2 << lambda2 - eyy, gxy / 2.0;
             } else {
-                v1 << 1.0, 0.0;
-                v2 << 0.0, 1.0;
+                // Diagonal strain: the axes are the eigenvectors, but lambda1 is the
+                // larger root and lambda2 the smaller, so they must be paired with the
+                // axis that actually carries them.
+                if (exx >= eyy) {
+                    v1 << 1.0, 0.0;
+                    v2 << 0.0, 1.0;
+                } else {
+                    v1 << 0.0, 1.0;
+                    v2 << 1.0, 0.0;
+                }
             }
             v1.normalize();
             v2.normalize();
@@ -379,8 +388,9 @@ void ElasticityAssembler::compute_History_Field(
 
         // eigenvalues of strain tensor
         double trace = exx + eyy;
-        double det = exx * eyy - (gxy * gxy) / 4.0;
-        double discrim = trace * trace - 4.0 * det;
+        // equivalent to trace^2 - 4*det, but that form cancels catastrophically
+        // for exx ~ eyy and can go negative, giving NaN from the sqrt below
+        double discrim = (exx - eyy) * (exx - eyy) + gxy * gxy;
         double lambda1 = 0.5 * (trace + std::sqrt(discrim));
         double lambda2 = 0.5 * (trace - std::sqrt(discrim));
 
@@ -390,8 +400,16 @@ void ElasticityAssembler::compute_History_Field(
             v1 << lambda1 - eyy, gxy / 2.0;
             v2 << lambda2 - eyy, gxy / 2.0;
         } else {
-            v1 << 1.0, 0.0;
-            v2 << 0.0, 1.0;
+            // Diagonal strain: the axes are the eigenvectors, but lambda1 is the
+            // larger root and lambda2 the smaller, so they must be paired with the
+            // axis that actually carries them.
+            if (exx >= eyy) {
+                v1 << 1.0, 0.0;
+                v2 << 0.0, 1.0;
+            } else {
+                v1 << 0.0, 1.0;
+                v2 << 1.0, 0.0;
+            }
         }
         v1.normalize();
         v2.normalize();
