@@ -29,7 +29,9 @@ struct UserSettings {
     bool is_elasticity = true;
     bool is_plane_stress = false;
     bool enable_boundary_tracking = false;
-    bool load_direction = 0;
+
+    bool load_direction = 1; // 0 = x, 1 = y. IMPORTANT TO CHANGE FOR THE TWO KAKOURIS TEST CASES (1 and 2)!
+
     std::string particle_export_format = "vtp"; // "csv", "vtp"
     std::vector<std::string> particle_fields_to_export = {"x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p"};
     std::vector<std::string> grid_fields_to_export = {"V_I_g", "f_inc_y_g", "f_tot_y_g", "ph_field_g"};
@@ -40,17 +42,17 @@ struct UserSettings {
     bool isMPM = 1;  // 0 for FEM; 1 for MPM
     int n_time_it = 7000;
     int n_ext_it = 1;
-    int n_int_it = 100;
+    int n_int_it = 1000;
     //---------------------------------
-    int export_every_steps = 100;
+    int export_every_steps = 1000;
     int export_window_every = 10;       // cadence inside [tstart, tstop]; 1 = every step
     int export_every_step_tstart = 5400;
     int export_every_step_tstop = 7000;
     //------------------------------------
-    int restart_every_steps = 100;
-    int restart_window_every = 10;      // cadence inside [tstart, tstop]; 1 = every step
-    int restart_every_step_tstart = -1;
-    int restart_every_step_tstop  = -1;
+    int restart_every_steps = 1000;
+    int restart_window_every = 100;      // cadence inside [tstart, tstop]; 1 = every step
+    int restart_every_step_tstart = 5000;
+    int restart_every_step_tstop  = 7000;
     //---------------------------------------
     double boundary_alpha = 3.0;
     //-----------------------------------
@@ -63,6 +65,7 @@ struct UserSettings {
     int start_step = 0;
     //-----------------------------------
     bool update_particle_volume = false;
+    double phasefield_crack_threshold = 1e-3;
 };
 
 struct TimingBreakdown {
@@ -368,6 +371,10 @@ int main(int argc, char** argv) {
         const auto t_step_start = clock::now();
         TimingBreakdown step_timing;
 
+        // Particles whose updated position would fall outside the grid. They are frozen
+        // for this step: the stepper is not applied and their state is not committed.
+        std::vector<char> particle_out_of_grid(ptcls.num_particles, 0);
+
         auto add_timing = [&](const std::string& label, const clock::time_point& t0) {
             step_timing.add(label, sec(clock::now() - t0).count());
         };
@@ -671,8 +678,55 @@ int main(int argc, char** argv) {
                           << res_ph_norm << "). Committing state anyway.\n";
             }
             if (ph_converged || ph_last_it) {
+                // Particle displacement increment for this step. Computed here rather than
+                // after the loop because the out-of-grid check below has to run before the
+                // state is committed.
+                ptcls.dprops["Dux_p"].assign(ptcls.num_particles, 0.0);
+                ptcls.dprops["Duy_p"].assign(ptcls.num_particles, 0.0);
+                ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
+
+                // Flag particles that the stepper would push outside the grid. ptcl_to_grd is
+                // built as floor(x/hx), floor(y/hy) with no bounds check, so such a particle
+                // would index a cell that does not exist.
+                {
+                    const double x_max = ptcls.grid.num_cols() * ptcls.grid.hx();
+                    const double y_max = ptcls.grid.num_rows() * ptcls.grid.hy();
+                    const auto& Dux_p = ptcls.dprops.at("Dux_p");
+                    const auto& Duy_p = ptcls.dprops.at("Duy_p");
+
+                    std::vector<idx_t> escaped;
+                    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                        const double x_new = ptcls.x[ip] + Dux_p[ip];
+                        const double y_new = ptcls.y[ip] + Duy_p[ip];
+                        if (x_new < 0.0 || x_new >= x_max || y_new < 0.0 || y_new >= y_max) {
+                            particle_out_of_grid[ip] = 1;
+                            escaped.push_back(ip);
+                        }
+                    }
+
+                    if (!escaped.empty()) {
+                        std::cerr << "\n  WARNING: " << escaped.size() << " particle(s) would leave the grid "
+                                  << "[0," << x_max << "] x [0," << y_max << "] at step " << current_step
+                                  << ". Freezing them: position not updated, state not committed.\n";
+                        const size_t n_show = std::min<size_t>(escaped.size(), 5);
+                        for (size_t k = 0; k < n_show; ++k) {
+                            const idx_t ip = escaped[k];
+                            std::cerr << "    particle " << ip
+                                      << ": (" << ptcls.x[ip] << ", " << ptcls.y[ip] << ")"
+                                      << " -> (" << ptcls.x[ip] + Dux_p[ip]
+                                      << ", " << ptcls.y[ip] + Duy_p[ip] << ")\n";
+                        }
+                        if (escaped.size() > n_show) {
+                            std::cerr << "    ... and " << (escaped.size() - n_show) << " more\n";
+                        }
+                        std::cerr << std::endl;
+                    }
+                }
+
                 // committing to dprops all the changes
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                            // frozen particle: keep the state committed at the previous step
+                            if (particle_out_of_grid[ip]) continue;
 
                             if (settings.update_particle_volume) {
                                 const double d_exx = strain_state.exx[ip]  - ptcls.dprops["eps_xx_p"][ip];
@@ -700,10 +754,7 @@ int main(int argc, char** argv) {
         // Grid to particles: displacement at particles
         const auto t_g2p_du_start = clock::now();
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
-
-        ptcls.dprops["Dux_p"] = std::vector<double>(ptcls.num_particles, 0.0);
-        ptcls.dprops["Duy_p"] = std::vector<double>(ptcls.num_particles, 0.0);
-        ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
+        // Dux_p / Duy_p were already filled before the state commit, for the out-of-grid check
         add_timing("g2p_displacement", t_g2p_du_start);
 
         const auto t_loadpath_total_start = clock::now();
@@ -859,6 +910,7 @@ int main(int argc, char** argv) {
             const auto t_stepper_start = clock::now();
             stepper step(ptcls.x, ptcls.y, ptcls.dprops["Dux_p"], ptcls.dprops["Duy_p"]);
             for (size_t p = 0; p < ptcls.num_particles; ++p) {
+                if (particle_out_of_grid[p]) continue;  // frozen: would leave the grid
                 step(p);
             }
             add_timing("particle_position_update", t_stepper_start);
