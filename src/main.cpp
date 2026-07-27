@@ -66,6 +66,10 @@ struct UserSettings {
     //-----------------------------------
     bool update_particle_volume = false;
     double phasefield_crack_threshold = 1e-3;
+    // Phase-field residual stiffness k, used as g = (1-k)*c^2 + k. A non-zero value here
+    // replaces the per-particle k_p read from the input file, so k can be swept from an
+    // existing restart checkpoint without rewriting it. 0 = keep whatever the file holds.
+    double k_p_override = 1e-6;
 };
 
 struct TimingBreakdown {
@@ -154,10 +158,31 @@ int main(int argc, char** argv) {
                                               [](unsigned char c) { return std::isdigit(c) != 0; });
     };
 
+    // Named flags are pulled out first so that they can appear anywhere on the command
+    // line without shifting the positional arguments below.
+    std::vector<std::string> pos_args;   // positional arguments only, pos_args[0] is argv[0]
+    for (int i = 0; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a.rfind("--k=", 0) == 0) {
+            settings.k_p_override = std::stod(a.substr(4));
+        } else {
+            pos_args.push_back(a);
+        }
+    }
+    const int n_pos = static_cast<int>(pos_args.size());
+
+    // Checked here rather than where it is applied, so a bad value fails before the
+    // input file is parsed.
+    if (settings.k_p_override < 0.0 || settings.k_p_override >= 1.0) {
+        std::cerr << "ERROR: k_p must lie in [0,1) (0 = keep the value from the input file), got "
+                  << settings.k_p_override << "\n";
+        return 1;
+    }
+
     int arg_index = 1;
     bool data_file_provided_via_cli = false;
-    if (argc > 1) {
-        const std::string first_arg = argv[1];
+    if (n_pos > 1) {
+        const std::string& first_arg = pos_args[1];
         if (!is_nonnegative_integer(first_arg)) {
             settings.data_file = first_arg;
             data_file_provided_via_cli = true;
@@ -165,14 +190,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (argc > arg_index) {
-        settings.n_time_it = std::stoi(argv[arg_index]);
+    if (n_pos > arg_index) {
+        settings.n_time_it = std::stoi(pos_args[arg_index]);
     }
-    if (argc > arg_index + 1) {
-        settings.start_step = std::stoi(argv[arg_index + 1]);
+    if (n_pos > arg_index + 1) {
+        settings.start_step = std::stoi(pos_args[arg_index + 1]);
     }
-    if (argc > arg_index + 2) {
-        settings.export_every_steps = std::max(1, std::stoi(argv[arg_index + 2]));
+    if (n_pos > arg_index + 2) {
+        settings.export_every_steps = std::max(1, std::stoi(pos_args[arg_index + 2]));
     }
 
     auto last_slash = settings.data_file.find_last_of("/");
@@ -261,7 +286,10 @@ int main(int argc, char** argv) {
               << ", " << settings.restart_every_step_tstop
               << "] every " << settings.restart_window_every << " step(s)\n"
               << "Elasticity diagonal regularization   : " << settings.elasticity_diag_reg << "\n"
-              << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n";
+              << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n"
+              << "Phase-field residual stiffness k_p   : "
+              << (settings.k_p_override != 0.0 ? std::to_string(settings.k_p_override)
+                                               : std::string("from input file")) << "\n";
 
     
     /*=================================================
@@ -277,6 +305,18 @@ int main(int argc, char** argv) {
 
     // 1c) Pass JSON to particles_t constructor
     particles_t ptcls(jfile, grid);
+
+    // 1c.1) Optional override of the phase-field residual stiffness k_p. Both assemblers
+    // re-read k_p from dprops on every call, so overwriting it once here is enough.
+    if (settings.k_p_override != 0.0) {
+        auto& k_p = ptcls.dprops.at("k_p");
+        const auto old_range = std::minmax_element(k_p.begin(), k_p.end());
+        std::cout << "Overriding k_p: input file had ["
+                  << *old_range.first << ", " << *old_range.second << "], using "
+                  << settings.k_p_override << " for all " << ptcls.num_particles
+                  << " particles\n";
+        std::fill(k_p.begin(), k_p.end(), settings.k_p_override);
+    }
 
 
     // 1d) Load grid variables and node information (boundary conditions)
