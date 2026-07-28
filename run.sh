@@ -6,36 +6,76 @@ set -e
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
+# Config file passed to the binary. Each test case owns its config at data/<case>/config.json;
+# CASE picks one. Override with: TWINFALL_CONFIG=/path/to/x.json ./run.sh
+CONFIG_FILE="${TWINFALL_CONFIG:-}"
+
+list_cases() {
+    for cfg in "${SCRIPT_DIR}"/data/*/config.json; do
+        [[ -f "${cfg}" ]] || continue
+        cfg="${cfg%/config.json}"
+        echo "    ${cfg##*/}"
+    done
+}
+
 print_usage() {
         cat <<EOF
 Usage:
-  ./run.sh [N_STEPS] [START_STEP]
-    ./run.sh [N_STEPS] [START_STEP] [EXPORT_EVERY]
-  ./run.sh [N_STEPS] [START_STEP] [DATA_FILE]
-    ./run.sh [N_STEPS] [START_STEP] [DATA_FILE] [EXPORT_EVERY]
-  ./run.sh [DATA_FILE] [N_STEPS] [START_STEP]   (legacy)
+  ./run.sh CASE [N_STEPS] [START_STEP]
+    ./run.sh CASE [N_STEPS] [START_STEP] [EXPORT_EVERY]
+  ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE]
+    ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE] [EXPORT_EVERY]
 
 Arguments:
-    N_STEPS     Number of steps to run in this execution (default: from src/main.cpp)
-    START_STEP  Starting global step index for output naming/restart (default: from src/main.cpp)
-        EXPORT_EVERY  Export visualization every N steps (default: from src/main.cpp)
+    CASE        Test case to run: a directory name under data/ holding a config.json.
+                May also be a direct path to a config file.
+    N_STEPS     Number of steps to run in this execution (default: from the case config)
+    START_STEP  Starting global step index for output naming/restart (default: from the case config)
+        EXPORT_EVERY  Export visualization every N steps (default: from the case config)
     DATA_FILE   Optional explicit input JSON file override
 
 Automatic input file selection:
-    If DATA_FILE is not provided, the executable default in src/main.cpp is used
-    (settings.data_dir + "DATA.json").
+    If DATA_FILE is not provided, the data_file key in the case config is used. Paths in a
+    config are relative to that config file, so data/<case>/config.json says "DATA.json".
+
+Available cases:
+$(list_cases)
 
 Examples:
-    ./run.sh
-    ./run.sh 10 0
-    ./run.sh 100 100
-    ./run.sh 100 100 data/Test00_square_gravity_and_compression/DATA_restart_latest.json
+    ./run.sh kakouris_1
+    ./run.sh kakouris_1 10 0
+    ./run.sh Test00_square_gravity_and_compression 100 100
 EOF
 }
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         print_usage
         exit 0
+fi
+
+# The first argument selects the test case, either by name under data/ or as a path to a
+# config file. Consumed here so the positional arguments below keep their existing meaning.
+if [[ -n "${1:-}" ]]; then
+    if [[ -f "${SCRIPT_DIR}/data/$1/config.json" ]]; then
+        CONFIG_FILE="${SCRIPT_DIR}/data/$1/config.json"
+        shift
+    elif [[ "$1" == *.json && -f "$1" ]]; then
+        CONFIG_FILE="$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"
+        shift
+    fi
+fi
+
+if [[ -z "${CONFIG_FILE}" ]]; then
+    echo "Error: no test case given."
+    echo "Usage: ./run.sh CASE [N_STEPS] [START_STEP] [EXPORT_EVERY]"
+    echo "Available cases:"
+    list_cases
+    exit 1
+fi
+
+if [[ ! -f "${CONFIG_FILE}" ]]; then
+    echo "Error: config file not found: ${CONFIG_FILE}"
+    exit 1
 fi
 
 is_integer() {
@@ -141,11 +181,11 @@ fi
 
 echo "Building and running TWINFALL..."
 if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
-    echo "Input/steps/export cadence: <from src/main.cpp defaults>"
+    echo "Input/steps/export cadence: <from the case config>"
 elif [[ -n "${DATA_FILE}" ]]; then
     echo "Input file: ${DATA_FILE}"
 else
-    echo "Input file: <from src/main.cpp defaults>"
+    echo "Input file: <from the case config>"
 fi
 if [[ "${USE_INTERNAL_DEFAULTS}" != true ]]; then
     echo "Steps this run: ${N_STEPS}"
@@ -191,9 +231,9 @@ cmake --build .
 
 echo "Build successful! Running TWINFALL..."
 if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
-    ./TWINFALL
+    ./TWINFALL --config="${CONFIG_FILE}"
 elif [[ -n "${DATA_FILE}" ]]; then
-    ./TWINFALL "${DATA_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
+    ./TWINFALL --config="${CONFIG_FILE}" "${DATA_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
 else
-    ./TWINFALL "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
+    ./TWINFALL --config="${CONFIG_FILE}" "${N_STEPS}" "${START_STEP}" "${EXPORT_EVERY}"
 fi

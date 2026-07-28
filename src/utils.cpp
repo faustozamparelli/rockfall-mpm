@@ -1,7 +1,9 @@
 #include "utils.h"
+#include <algorithm>
+#include <filesystem>
 #include <iomanip>
-#include <numeric>
-#include <sstream>
+#include <unordered_set>
+#include <utility>
 #include <cstdint>
 #include <cstring>
 #include <zlib.h>
@@ -373,84 +375,34 @@ void export_boundary_vtp(const particles_t& ptcls,
     std::cout << "Exported boundary data to " << filename << std::endl;
 }
 
-void export_threshold_vtp(const particles_t& ptcls,
-                          const std::vector<double>& field_values,
-                          const std::string& field_name,
-                          double threshold,
-                          const std::string& dataDir,
-                          int time,
-                          const std::string& label) {
-    // Collect indices of particles where field_values[ip] > threshold
-    std::vector<idx_t> active;
-    active.reserve(ptcls.num_particles);
-    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-        if (field_values[ip] > threshold) {
-            active.push_back(ip);
-        }
+// TimingBreakdown implementation
+void TimingBreakdown::add(const std::string& label, double value_seconds) {
+    seconds_by_label[label] += value_seconds;
+}
+
+void TimingBreakdown::merge(const TimingBreakdown& other) {
+    for (const auto& [label, value] : other.seconds_by_label) {
+        seconds_by_label[label] += value;
+    }
+}
+
+void TimingBreakdown::print_sorted(const std::string& title, double normalize) const {
+    std::vector<std::pair<std::string, double>> rows;
+    rows.reserve(seconds_by_label.size());
+    for (const auto& [label, value] : seconds_by_label) {
+        rows.emplace_back(label, value / normalize);
     }
 
-    const std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
-    const std::string filename = dataDir + field_name + "_" + time_label + ".vtp";
-    std::ofstream outfile(filename);
-    if (!outfile.is_open()) {
-        std::cerr << "Warning: could not open " << filename << std::endl;
-        return;
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+
+    std::cout << title << "\n";
+    for (const auto& [label, value] : rows) {
+        std::cout << "    - " << std::left << std::setw(30) << label
+                  << " : " << std::right << std::fixed << std::setprecision(6)
+                  << value << " s\n";
     }
-
-    const idx_t n = static_cast<idx_t>(active.size());
-
-    outfile << "<?xml version=\"1.0\"?>\n";
-    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n";
-    outfile << "  <PolyData>\n";
-    outfile << "    <Piece NumberOfPoints=\"" << n
-            << "\" NumberOfVerts=\"" << n
-            << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
-
-    // PointData: the thresholded scalar field
-    outfile << "      <PointData>\n";
-    {
-        std::vector<double> vals(n);
-        for (idx_t i = 0; i < n; ++i) vals[i] = field_values[active[i]];
-        outfile << "        <DataArray type=\"Float64\" Name=\"" << field_name << "\" format=\"binary\">" 
-                << vtk_binary_payload(vals) << "</DataArray>\n";
-    }
-    outfile << "      </PointData>\n";
-
-    // Points
-    outfile << "      <Points>\n";
-    {
-        std::vector<double> pts;
-        pts.reserve(n * 3);
-        for (idx_t i = 0; i < n; ++i) {
-            pts.push_back(ptcls.x[active[i]]);
-            pts.push_back(ptcls.y[active[i]]);
-            pts.push_back(0.0);
-        }
-        outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">" 
-                << vtk_binary_payload(pts) << "</DataArray>\n";
-    }
-    outfile << "      </Points>\n";
-
-    // Verts
-    outfile << "      <Verts>\n";
-    {
-        std::vector<int64_t> conn(n);
-        for (idx_t i = 0; i < n; ++i) conn[i] = static_cast<int64_t>(i);
-        outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">" 
-                << vtk_binary_payload(conn) << "</DataArray>\n";
-
-        std::vector<int64_t> offs(n);
-        for (idx_t i = 0; i < n; ++i) offs[i] = static_cast<int64_t>(i + 1);
-        outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">" 
-                << vtk_binary_payload(offs) << "</DataArray>\n";
-    }
-    outfile << "      </Verts>\n";
-
-    outfile << "    </Piece>\n";
-    outfile << "  </PolyData>\n";
-    outfile << "</VTKFile>\n";
-    outfile.close();
-    std::cout << "Exported " << field_name << " threshold VTP (" << n << " particles) to " << filename << std::endl;
 }
 
 // Stepper class implementation
@@ -463,115 +415,6 @@ void stepper::operator()(int n) {
         x[n] += ux[n];
         y[n] += uy[n];
     
-}
-
-void load_path_diagram(std::vector<LoadPathPoint>& history,
-                       int step,
-                       double vertical_displacement,
-                       double applied_load) {
-    history.push_back({step, vertical_displacement, applied_load});
-}
-
-LoadPathPoint build_load_path_point(const particles_t& ptcls,
-                                    const Eigen::VectorXd& f_ext,
-                                    idx_t ndofs_x,
-                                    idx_t ndofs_y,
-                                    int step) {
-    double applied_load = 0.0;
-    if (ndofs_y > 0) {
-        applied_load = f_ext.segment(ndofs_x, ndofs_y).sum();
-    }
-
-    double vertical_displacement = 0.0;
-    idx_t loaded_particles = 0;
-
-    if (ptcls.iprops.find("weak_bc_y") != ptcls.iprops.end()) {
-        const auto& weak_bc_y = ptcls.iprops.at("weak_bc_y");
-        const auto& weak_bc_y_val= ptcls.dprops.at("weak_bc_y_val");
-
-        for (idx_t p = 0; p < ptcls.num_particles; ++p) {
-            if (weak_bc_y[p] == 1 && std::abs(weak_bc_y_val[p]) > 0) {
-                vertical_displacement += ptcls.dprops.at("uy_p")[p];
-                ++loaded_particles;
-            }
-        }
-    }
-
-    if (loaded_particles > 0) {
-        vertical_displacement /= static_cast<double>(loaded_particles);
-    } else if (ptcls.num_particles > 0) {
-        vertical_displacement = std::accumulate(ptcls.dprops.at("uy_p").begin(),
-                                                ptcls.dprops.at("uy_p").end(),
-                                                0.0) / static_cast<double>(ptcls.num_particles);
-    }
-
-    return {step, vertical_displacement, applied_load};
-}
-
-void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
-                              const std::string& filename) {
-    std::ofstream file(filename);
-    if (!file.is_open()) {
-        std::cerr << "Error: Could not open file " << filename << " for writing." << std::endl;
-        return;
-    }
-
-    file << std::setprecision(16);
-    file << "step,vertical_displacement_step,penalty_reaction_load_step,vertical_displacement_cumulative,penalty_reaction_load_cumulative\n";
-    double cumulative_vertical_displacement = 0.0;
-    double cumulative_applied_load = 0.0;
-    for (const auto& point : history) {
-        cumulative_vertical_displacement += point.vertical_displacement;
-        cumulative_applied_load += point.applied_load;
-        file << point.step << ","
-             << point.vertical_displacement << ","
-             << point.applied_load << ","
-             << cumulative_vertical_displacement << ","
-             << cumulative_applied_load << "\n";
-    }
-
-    file.close();
-    std::cout << "Exported load path diagram to " << filename << std::endl;
-}
-
-std::vector<LoadPathPoint> import_load_path_diagram(const std::string& filename) {
-    std::vector<LoadPathPoint> history;
-    std::ifstream file(filename);
-    if (!file.is_open()) {
-        return history;
-    }
-
-    std::string line;
-    std::getline(file, line); // skip header
-
-    while (std::getline(file, line)) {
-        if (line.empty()) {
-            continue;
-        }
-
-        std::stringstream ss(line);
-        std::string token;
-        std::vector<std::string> cols;
-        while (std::getline(ss, token, ',')) {
-            cols.push_back(token);
-        }
-
-        if (cols.size() < 3) {
-            continue;
-        }
-
-        try {
-            LoadPathPoint point;
-            point.step = std::stoi(cols[0]);
-            point.vertical_displacement = std::stod(cols[1]);
-            point.applied_load = std::stod(cols[2]);
-            history.push_back(point);
-        } catch (...) {
-            continue;
-        }
-    }
-
-    return history;
 }
 
 // Template implementation for exporting Eigen dense matrices/vectors to CSV format
@@ -634,3 +477,248 @@ void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix,
 
 // Explicit instantiations for sparse matrices
 template void exportEigenToCSV(const Eigen::SparseMatrix<double>&, const std::string&);
+void write_restart_checkpoint(const std::string& filename,
+                              const particles_t& ptcls,
+                              const std::map<std::string, std::vector<double>>& grid_vars,
+                              const std::map<std::string, std::vector<int>>& bc_info,
+                              const std::map<std::string, std::vector<double>>& bc_info_val,
+                              const nlohmann::json& grid_properties,
+                              int step,
+                              double F_load_top_accumulated_x,
+                              double F_load_top_accumulated_y)
+{
+    nlohmann::json out;
+    out["num_particles"] = ptcls.num_particles;
+    out["x"] = ptcls.x;
+    out["y"] = ptcls.y;
+    out["dprops"] = ptcls.dprops;
+    out["iprops"] = ptcls.iprops;
+    out["grid_vars"] = grid_vars;
+    out["node_info"] = bc_info;
+    if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
+    out["grid_properties"] = grid_properties;
+    out["saved_step"] = step;
+    // Only Method B's per-direction running sums are genuine accumulations across steps, so
+    // they are the only load-path state that must survive a restart. Method D (F_load_from_int)
+    // is recomputed each step from F_ext_0 + DF_int_converged and is intentionally not saved.
+    out["F_load_top_accumulated_x"] = F_load_top_accumulated_x;
+    out["F_load_top_accumulated_y"] = F_load_top_accumulated_y;
+
+    std::ofstream outbuf(filename);
+    if (!outbuf.is_open()) {
+        throw std::runtime_error("Could not open restart checkpoint file for writing: " + filename);
+    }
+    outbuf << std::setprecision(17) << out.dump();
+}
+
+// ---------------------------------------------------------------------------
+//  Output cadence
+// ---------------------------------------------------------------------------
+
+bool output_is_due(int current_step,
+                   int start_step,
+                   int every,
+                   int window_tstart,
+                   int window_tstop,
+                   int window_every) {
+    const bool has_window = (window_tstart >= 0) && (window_tstop >= window_tstart);
+    const bool in_window  = has_window &&
+                            (current_step >= window_tstart) &&
+                            (current_step <= window_tstop);
+    return in_window
+        ? ((current_step - window_tstart) % window_every == 0)
+        : ((current_step - start_step) % every == 0);
+}
+
+// ---------------------------------------------------------------------------
+//  CSV logs
+// ---------------------------------------------------------------------------
+
+std::ofstream open_csv_log(const std::string& filename, const std::string& header) {
+    const bool is_new = !std::filesystem::exists(filename);
+    std::ofstream out(filename, std::ios::app);
+    if (is_new) out << header << "\n";
+    return out;
+}
+
+void append_load_path_row(const std::string& output_dir, int step, double F_load) {
+    std::ofstream out = open_csv_log(output_dir + "load_path_diagram.csv", "step,F_load");
+    out << step << ","
+        << std::scientific << std::setprecision(10) << F_load << "\n";
+}
+
+void append_step_timing_row(const std::string& output_dir,
+                            int step,
+                            int start_step,
+                            double t_step_total_s) {
+    const std::string filename = output_dir + "step_timings.csv";
+    const bool write_header = !std::filesystem::exists(filename) || (step == start_step + 1);
+    std::ofstream out(filename, std::ios::app);
+    if (write_header) out << "step,t_total_s\n";
+    out << step << ","
+        << std::scientific << std::setprecision(10) << t_step_total_s << "\n";
+}
+
+// ---------------------------------------------------------------------------
+//  Particle setup
+// ---------------------------------------------------------------------------
+
+void apply_k_p_override(particles_t& ptcls, double k_p_override) {
+    if (k_p_override == 0.0) return;   // 0 = keep the value from the input file
+
+    auto& k_p = ptcls.dprops.at("k_p");
+    const auto old_range = std::minmax_element(k_p.begin(), k_p.end());
+    std::cout << "Overriding k_p: input file had ["
+              << *old_range.first << ", " << *old_range.second << "], using "
+              << k_p_override << " for all " << ptcls.num_particles
+              << " particles\n";
+    std::fill(k_p.begin(), k_p.end(), k_p_override);
+}
+
+// ---------------------------------------------------------------------------
+//  Grid bookkeeping and diagnostics
+// ---------------------------------------------------------------------------
+
+void compute_nodal_volume(const particles_t& ptcls,
+                          std::map<std::string, std::vector<double>>& grid_vars,
+                          idx_t num_nodes) {
+    const auto& V_p_arr = ptcls.dprops.at("V_p");
+    auto& V_I_g = grid_vars["V_I_g"];
+    V_I_g.assign(num_nodes, 0.0);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        auto icell = ptcls.grid[ptcls.ptcl_to_grd[ip]];
+        for (int inode = 0; inode < 4; ++inode)
+            V_I_g[icell.gt(inode)] += icell.shp(ptcls.x[ip], ptcls.y[ip], inode) * V_p_arr[ip];
+    }
+}
+
+idx_t flag_particles_leaving_grid(const particles_t& ptcls,
+                                  std::vector<char>& out_of_grid,
+                                  int current_step) {
+    const double x_max = ptcls.grid.num_cols() * ptcls.grid.hx();
+    const double y_max = ptcls.grid.num_rows() * ptcls.grid.hy();
+    const auto& Dux_p = ptcls.dprops.at("Dux_p");
+    const auto& Duy_p = ptcls.dprops.at("Duy_p");
+
+    std::vector<idx_t> escaped;
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        const double x_new = ptcls.x[ip] + Dux_p[ip];
+        const double y_new = ptcls.y[ip] + Duy_p[ip];
+        if (x_new < 0.0 || x_new >= x_max || y_new < 0.0 || y_new >= y_max) {
+            out_of_grid[ip] = 1;
+            escaped.push_back(ip);
+        }
+    }
+
+    if (!escaped.empty()) {
+        std::cerr << "\n  WARNING: " << escaped.size() << " particle(s) would leave the grid "
+                  << "[0," << x_max << "] x [0," << y_max << "] at step " << current_step
+                  << ". Freezing them: position not updated, state not committed.\n";
+        const size_t n_show = std::min<size_t>(escaped.size(), 5);
+        for (size_t k = 0; k < n_show; ++k) {
+            const idx_t ip = escaped[k];
+            std::cerr << "    particle " << ip
+                      << ": (" << ptcls.x[ip] << ", " << ptcls.y[ip] << ")"
+                      << " -> (" << ptcls.x[ip] + Dux_p[ip]
+                      << ", " << ptcls.y[ip] + Duy_p[ip] << ")\n";
+        }
+        if (escaped.size() > n_show) {
+            std::cerr << "    ... and " << (escaped.size() - n_show) << " more\n";
+        }
+        std::cerr << std::endl;
+    }
+
+    return static_cast<idx_t>(escaped.size());
+}
+
+// ---------------------------------------------------------------------------
+//  Load path
+// ---------------------------------------------------------------------------
+
+double compute_load_path_force(const particles_t& ptcls,
+                               std::map<std::string, std::vector<double>>& grid_vars,
+                               const particle_Bmatrices& Bmatrices,
+                               const std::vector<double>& sigma_xx_old,
+                               const std::vector<double>& sigma_yy_old,
+                               const std::vector<double>& sigma_xy_old,
+                               idx_t num_nodes,
+                               LoadDirection load_direction,
+                               double& F_accumulated_x,
+                               double& F_accumulated_y) {
+    const auto& weak_bc_y_p  = ptcls.iprops.at("weak_bc_y");
+    const auto& weak_bc_x_p  = ptcls.iprops.at("weak_bc_x");
+
+    const auto& sigma_xx_new = ptcls.dprops.at("sigma_xx_p");
+    const auto& sigma_yy_new = ptcls.dprops.at("sigma_yy_p");
+    const auto& sigma_xy_new = ptcls.dprops.at("sigma_xy_p");
+
+    const auto& V_p_arr      = ptcls.dprops.at("V_p");
+
+    // Assemble the internal force at each node from total and incremental stress.
+    auto& f_tot_y_g = grid_vars["f_tot_y_g"];
+    auto& f_inc_y_g = grid_vars["f_inc_y_g"];
+    f_tot_y_g.assign(num_nodes, 0.0);
+    f_inc_y_g.assign(num_nodes, 0.0);
+
+    auto& f_tot_x_g = grid_vars["f_tot_x_g"];
+    auto& f_inc_x_g = grid_vars["f_inc_x_g"];
+    f_tot_x_g.assign(num_nodes, 0.0);
+    f_inc_x_g.assign(num_nodes, 0.0);
+
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        const double sxx   = sigma_xx_new[ip];
+        const double syy   = sigma_yy_new[ip];
+        const double sxy   = sigma_xy_new[ip];
+
+        const double d_sxx = sxx - sigma_xx_old[ip];
+        const double d_syy = syy - sigma_yy_old[ip];
+        const double d_sxy = sxy - sigma_xy_old[ip];
+
+        for (int inode = 0; inode < 4; ++inode) {
+            idx_t gnode = Bmatrices[ip][inode].node;
+            const auto& B   = Bmatrices[ip][inode].matrix;
+            const double b00 = B(0, 0), b20 = B(2, 0), b11 = B(1, 1), b21 = B(2, 1);
+            f_tot_y_g[gnode] += (b11 * syy   + b21 * sxy)   * V_p_arr[ip];
+            f_inc_y_g[gnode] += (b11 * d_syy + b21 * d_sxy) * V_p_arr[ip];
+
+            f_tot_x_g[gnode] += (b00 * sxx   + b20 * sxy)   * V_p_arr[ip];
+            f_inc_x_g[gnode] += (b00 * d_sxx + b20 * d_sxy) * V_p_arr[ip];
+        }
+    }
+
+    // Nodes connected to top constrained particles.
+    std::unordered_set<idx_t> top_nodes;
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        if (weak_bc_y_p[ip] != 1 && weak_bc_x_p[ip] != 1) continue;
+        for (int inode = 0; inode < 4; ++inode)
+            top_nodes.insert(Bmatrices[ip][inode].node);
+    }
+
+    // Incremental stress accumulated at top constrained nodes.
+    double dF_top_x = 0.0;
+    double dF_top_y = 0.0;
+    for (idx_t gnode : top_nodes) {
+        dF_top_y += f_inc_y_g[gnode];
+        dF_top_x += f_inc_x_g[gnode];
+    }
+    F_accumulated_y += dF_top_y;
+    F_accumulated_x += dF_top_x;
+
+    return load_direction == LoadDirection::Y ? F_accumulated_y : F_accumulated_x;
+}
+
+void export_state(const particles_t& ptcls,
+                  const std::map<std::string, std::vector<double>>& grid_vars,
+                  const RunConfig& settings,
+                  int step,
+                  const std::vector<BoundaryEdge>& boundary_edges,
+                  const std::vector<std::array<double, 2>>& boundary_normals) {
+    export_data(ptcls, grid_vars, settings.output_dir, step, "time",
+                settings.particle_fields_to_export, settings.particle_export_format,
+                settings.grid_fields_to_export, true);
+
+    if (settings.enable_boundary_tracking) {
+        export_boundary_vtp(ptcls, boundary_edges, boundary_normals,
+                            settings.output_dir, step, "time");
+    }
+}

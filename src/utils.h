@@ -6,17 +6,29 @@
 #include <vector>
 #include <string>
 #include <map>
+#include <json.hpp>
 #include <particles.h>
 #include "BoundaryTracker.h"
+#include "DofMapping.h"
+#include "ElasticityAssembler.h"
+#include "RunConfig.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
 using idx_t = quadgrid_t<std::vector<double>>::idx_t;
 
-struct LoadPathPoint {
-    int step;
-    double vertical_displacement;
-    double applied_load;
+// Per-label wall-clock accounting for one time step, and (by merging step totals) for a whole
+// run. Labels are free-form strings created on first add(), so timing a new section only needs
+// an add() call at the measurement site.
+struct TimingBreakdown {
+    std::map<std::string, double> seconds_by_label;
+
+    void add(const std::string& label, double value_seconds);
+    void merge(const TimingBreakdown& other);
+
+    // Print all labels, most expensive first. `normalize` divides every value, so passing the
+    // number of completed steps turns a cumulative breakdown into a per-step average.
+    void print_sorted(const std::string& title, double normalize = 1.0) const;
 };
 
 // Function to export simulation results for visualization
@@ -30,14 +42,16 @@ void export_data(const particles_t& ptcls,
                 const std::vector<std::string>& grid_fields = {},
                 bool export_grid = true);
 
-// Export only particles where field_values[ip] > threshold (e.g. damage = 1 - ph_field)
-void export_threshold_vtp(const particles_t& ptcls,
-                          const std::vector<double>& field_values,
-                          const std::string& field_name,
-                          double threshold,
-                          const std::string& dataDir,
-                          int time,
-                          const std::string& label = "time");
+// Write one complete visualization frame for `step`: the particle and grid fields listed in the
+// config, plus the boundary edges when boundary tracking is enabled. Used both for the initial
+// state at start_step and for every exported step of the time loop, so the two always emit the
+// same set of files.
+void export_state(const particles_t& ptcls,
+                  const std::map<std::string, std::vector<double>>& grid_vars,
+                  const RunConfig& settings,
+                  int step,
+                  const std::vector<BoundaryEdge>& boundary_edges,
+                  const std::vector<std::array<double, 2>>& boundary_normals);
 
 // Export boundary edges (line cells) with edge length and normal for ParaView
 void export_boundary_vtp(const particles_t& ptcls,
@@ -46,6 +60,19 @@ void export_boundary_vtp(const particles_t& ptcls,
                          const std::string& dataDir,
                          int time,
                          const std::string& label = "time");
+
+// Write a restart checkpoint: the full particle/grid/BC state needed to resume the run at
+// `step`, in the same JSON layout as an input DATA file (so a checkpoint can be fed straight
+// back in as data_file). Throws std::runtime_error if the file cannot be opened.
+void write_restart_checkpoint(const std::string& filename,
+                              const particles_t& ptcls,
+                              const std::map<std::string, std::vector<double>>& grid_vars,
+                              const std::map<std::string, std::vector<int>>& bc_info,
+                              const std::map<std::string, std::vector<double>>& bc_info_val,
+                              const nlohmann::json& grid_properties,
+                              int step,
+                              double F_load_top_accumulated_x,
+                              double F_load_top_accumulated_y);
 
 // Stepper class for updating particle positions
 class stepper {
@@ -73,24 +100,88 @@ template<typename Scalar>
 void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix, 
                       const std::string& filename);
 
-// Append one point to load path diagram history
-void load_path_diagram(std::vector<LoadPathPoint>& history,
-                       int step,
-                       double vertical_displacement,
-                       double applied_load);
+// ---------------------------------------------------------------------------
+//  Output cadence
+// ---------------------------------------------------------------------------
 
-// Build one load path point from current state
-LoadPathPoint build_load_path_point(const particles_t& ptcls,
-                                    const Eigen::VectorXd& f_ext,
-                                    idx_t ndofs_x,
-                                    idx_t ndofs_y,
-                                    int step);
+// Is `current_step` due for output? Inside the dense window [tstart, tstop] the cadence is
+// `window_every` counted from tstart; outside it is `every` counted from start_step. A window
+// is only active if tstart >= 0 and tstop >= tstart, so tstart = -1 disables it.
+bool output_is_due(int current_step,
+                   int start_step,
+                   int every,
+                   int window_tstart,
+                   int window_tstop,
+                   int window_every);
 
-// Export load path diagram history to CSV
-void export_load_path_diagram(const std::vector<LoadPathPoint>& history,
-                              const std::string& filename);
+// ---------------------------------------------------------------------------
+//  CSV logs (all opened in append mode so a restart continues the same file)
+// ---------------------------------------------------------------------------
 
-// Import load path diagram history from CSV if file exists
-std::vector<LoadPathPoint> import_load_path_diagram(const std::string& filename);
+// Open a CSV log for appending, writing `header` only if the file is new.
+std::ofstream open_csv_log(const std::string& filename, const std::string& header);
+
+// Append one row to load_path_diagram.csv in output_dir, creating it with a header if needed.
+void append_load_path_row(const std::string& output_dir, int step, double F_load);
+
+// Append one row to step_timings.csv in output_dir. The header is (re)written when the file is
+// new or when `step` is the first step of this run, so each run's rows start with a header.
+void append_step_timing_row(const std::string& output_dir,
+                            int step,
+                            int start_step,
+                            double t_step_total_s);
+
+// ---------------------------------------------------------------------------
+//  Particle setup
+// ---------------------------------------------------------------------------
+
+// Overwrite the per-particle phase-field residual stiffness k_p (used as g = (1-k)*c^2 + k)
+// with the configured value, so k can be swept from an existing restart checkpoint without
+// rewriting it. A value of 0 means "keep whatever the input file holds" and does nothing.
+// Both assemblers re-read k_p from dprops on every call, so overwriting it once is enough.
+void apply_k_p_override(particles_t& ptcls, double k_p_override);
+
+// ---------------------------------------------------------------------------
+//  Grid bookkeeping and diagnostics
+// ---------------------------------------------------------------------------
+
+// Recompute the nodal volume V_I = sum_p N_I(x_p) * V_p into grid_vars["V_I_g"] (export only:
+// nothing in the solve reads it back).
+void compute_nodal_volume(const particles_t& ptcls,
+                          std::map<std::string, std::vector<double>>& grid_vars,
+                          idx_t num_nodes);
+
+// Flag particles whose position after the step would fall outside the grid, so the caller can
+// freeze them (ptcl_to_grd is built as floor(x/hx), floor(y/hy) with no bounds check, so such a
+// particle would index a cell that does not exist). Sets out_of_grid[ip] = 1 for each, reports
+// them on stderr, and returns how many were flagged.
+idx_t flag_particles_leaving_grid(const particles_t& ptcls,
+                                  std::vector<char>& out_of_grid,
+                                  int current_step);
+
+// ---------------------------------------------------------------------------
+//  Load path
+// ---------------------------------------------------------------------------
+
+// Compute the load carried by the constrained ("top") nodes for one converged step, and return
+// it in the configured load direction. Post-processing only: nothing here feeds back into the
+// solve.
+//
+// The load is the incremental nodal force at the constrained nodes accumulated across steps, so
+// the running sums are carried in/out via F_accumulated_x / F_accumulated_y. That is also why
+// they are the only load-path state written to a restart checkpoint: unlike everything else,
+// they cannot be recomputed from the current state alone.
+//
+// Also fills grid_vars["f_tot_{x,y}_g"] and ["f_inc_{x,y}_g"] for export.
+double compute_load_path_force(const particles_t& ptcls,
+                               std::map<std::string, std::vector<double>>& grid_vars,
+                               const particle_Bmatrices& Bmatrices,
+                               const std::vector<double>& sigma_xx_old,
+                               const std::vector<double>& sigma_yy_old,
+                               const std::vector<double>& sigma_xy_old,
+                               idx_t num_nodes,
+                               LoadDirection load_direction,
+                               double& F_accumulated_x,
+                               double& F_accumulated_y);
 
 #endif // UTILS_H
