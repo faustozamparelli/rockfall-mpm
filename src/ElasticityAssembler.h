@@ -99,11 +99,15 @@ public:
         idx_t dof_index,
         const ElasticityDOFMapping& dof_map) const;
     
-    // Assembles global external force vector in blocked DOF ordering
+    // Assembles global external force vector in blocked DOF ordering.
+    // body_force_factor scales b_x_p/b_y_p only (the gravity ramp load factor); tractions are
+    // always applied in full. It is applied on the fly, so dprops keeps the unscaled body force
+    // and restart checkpoints stay independent of where the ramp happened to be.
     Eigen::VectorXd assemble_global_force_vector(
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars,
-        const ElasticityDOFMapping& dof_map);
+        const ElasticityDOFMapping& dof_map,
+        double body_force_factor = 1.0);
 
     // Computes constitutive matrices for all particles
     void compute_constitutive_matrices(particles_t& p,

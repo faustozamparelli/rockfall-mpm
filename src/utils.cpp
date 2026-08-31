@@ -575,6 +575,12 @@ void apply_k_p_override(particles_t& ptcls, double k_p_override) {
     std::fill(k_p.begin(), k_p.end(), k_p_override);
 }
 
+double gravity_load_factor(int current_step, int gravity_ramp_steps) {
+    if (gravity_ramp_steps <= 0) return 1.0;   // no ramp: full body force from the first step
+    return std::min(1.0, static_cast<double>(current_step) /
+                         static_cast<double>(gravity_ramp_steps));
+}
+
 // ---------------------------------------------------------------------------
 //  Grid bookkeeping and diagnostics
 // ---------------------------------------------------------------------------

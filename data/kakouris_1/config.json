@@ -34,8 +34,9 @@
   "tol_ph": 1.0e-6,
   "tol_el": 1.0e-5,
 
-  "start_step": 0,
+  "start_step": 5600,
 
   "update_particle_volume": false,
-  "k_p_override": 1.0e-6
+  "k_p_override": 1.0e-6,
+  "gravity_ramp_steps": 0
 }

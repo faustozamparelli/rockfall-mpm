@@ -175,7 +175,15 @@ int main(int argc, char** argv) {
         compute_nodal_volume(ptcls, grid_vars, num_nodes);
 
          //external forces for current time step
-        F_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map);
+        // The body force is scaled by the gravity ramp load factor; F_ext_0 above already
+        // carries the previous step's factor, so DF_ext is the increment (lambda_n - lambda_n-1)*F_g.
+        const double body_force_factor = gravity_load_factor(current_step, settings.gravity_ramp_steps);
+        if (settings.gravity_ramp_steps > 0) {
+            std::cout << "  Gravity load factor: " << std::fixed << std::setprecision(4)
+                      << body_force_factor << std::defaultfloat << "\n";
+        }
+        F_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
+                                                          body_force_factor);
         // increment of external forces  -  non zero only in the degrees of freedom
         Eigen::VectorXd DF_ext = F_ext - F_ext_0;
         DF_ext.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();

@@ -126,8 +126,9 @@ particle_Bmatrices ElasticityAssembler::compute_B_matrices(particles_t& p) {
 Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     particles_t& p,
     std::map<std::string, std::vector<double>>& grid_vars,
-    const ElasticityDOFMapping& dof_map) {
-    
+    const ElasticityDOFMapping& dof_map,
+    double body_force_factor) {
+
         idx_t num_active=0;
     const auto& b_x_p = p.dprops.at("b_x_p");
     const auto& b_y_p = p.dprops.at("b_y_p");
@@ -139,9 +140,10 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
 
     // Step 1: Compute external forces at particle level
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
-        // Get particle properties
-        double b_x = b_x_p[ip];  // Body force x-component
-        double b_y = b_y_p[ip];  // Body force y-component
+        // Get particle properties. The body force carries the gravity ramp load factor;
+        // dprops itself is left unscaled.
+        double b_x = body_force_factor * b_x_p[ip];  // Body force x-component
+        double b_y = body_force_factor * b_y_p[ip];  // Body force y-component
 
         double t_x = t_x_p[ip];  // Traction force x-component
         double t_y = t_y_p[ip];  // Traction force y-component

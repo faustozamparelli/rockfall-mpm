@@ -100,6 +100,16 @@ struct RunConfig {
     // k_p read from the input file, so k can be swept from an existing restart checkpoint
     // without rewriting it. 0 = keep whatever the file holds.
     double k_p_override{};
+
+    // Number of steps over which the body force (gravity) is ramped in linearly, as
+    // lambda(n) = min(1, n/N) with n the global step index. Only the body force b_x_p/b_y_p is
+    // scaled; tractions are not. 0 = no ramp, full body force from the first step.
+    //
+    // lambda is a load-continuation parameter, not physical time: the ramp asserts that a stable
+    // equilibrium exists at every load level up to full gravity. When it does not (self-weight
+    // collapse), the run stops converging at the critical lambda, which is the result, not a
+    // solver failure to be tuned away. N then sets the resolution on that critical value.
+    int gravity_ramp_steps{};
 };
 
 // =============================================================================
@@ -117,7 +127,7 @@ inline const std::vector<std::string>& required_config_keys() {
         "export_every_step_tstop", "restart_every_steps", "restart_window_every",
         "restart_every_step_tstart", "restart_every_step_tstop", "boundary_alpha",
         "elasticity_diag_reg", "phasefield_diag_reg", "tol_ph", "tol_el", "start_step",
-        "update_particle_volume", "k_p_override"
+        "update_particle_volume", "k_p_override", "gravity_ramp_steps"
     };
     return keys;
 }
@@ -175,6 +185,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("start_step").get_to(s.start_step);
     j.at("update_particle_volume").get_to(s.update_particle_volume);
     j.at("k_p_override").get_to(s.k_p_override);
+    j.at("gravity_ramp_steps").get_to(s.gravity_ramp_steps);
 }
 
 // =============================================================================
@@ -421,7 +432,11 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << "Phase-field diagonal regularization  : " << settings.phasefield_diag_reg << "\n"
               << "Phase-field residual stiffness k_p   : "
               << (settings.k_p_override != 0.0 ? std::to_string(settings.k_p_override)
-                                               : std::string("from input file")) << "\n";
+                                               : std::string("from input file")) << "\n"
+              << "Gravity ramp                         : "
+              << (settings.gravity_ramp_steps > 0
+                      ? "linear over " + std::to_string(settings.gravity_ramp_steps) + " step(s)"
+                      : std::string("none (full body force from step 1)")) << "\n";
 
     return settings;
 }

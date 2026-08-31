@@ -66,7 +66,11 @@ if [[ -n "${1:-}" ]]; then
 fi
 
 if [[ -z "${CONFIG_FILE}" ]]; then
-    echo "Error: no test case given."
+    if [[ -n "${1:-}" ]]; then
+        echo "Error: unknown test case '$1' (no data/$1/config.json, and not a config file path)."
+    else
+        echo "Error: no test case given."
+    fi
     echo "Usage: ./run.sh CASE [N_STEPS] [START_STEP] [EXPORT_EVERY]"
     echo "Available cases:"
     list_cases

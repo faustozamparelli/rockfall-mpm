@@ -6,8 +6,7 @@ clear; clc;
 %%                              CONFIGURATION
 %% =============================================================================
 
-% Domain geometry [m]
-%DOMAIN = struct('sizex', 1e-3, 'sizey', 1e-3, 'min_x', 2e-5, 'min_y', 2e-5);
+% Domain geometry [mm]
 DOMAIN = struct('sizex', 1, 'sizey', 1, 'min_x', 2.e-2, 'min_y', 2.e-2);
 DOMAIN.max_x = DOMAIN.min_x + DOMAIN.sizex;
 DOMAIN.max_y = DOMAIN.min_y + DOMAIN.sizey;
@@ -35,7 +34,16 @@ BOUNDARY_W = struct('set_top_x',true, 'value_top_x', 1e-5,...
     'set_notch_lower_y', false, 'value_notch_lower_y', 0.0, ...
     'penalty_parameter', 1e7);
 
-NOTCH = struct('enabled', true, 'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey);
+NOTCH = struct('type',1,'enabled',true, ...
+    'y_location', DOMAIN.min_y + 0.5 * DOMAIN.sizey, ...
+    'x_start', DOMAIN.min_x, ...
+    'x_end', DOMAIN.min_x + 0.5 * DOMAIN.sizex, ...
+    'B', 1e3);
+%type=0 notch obtained by removing particles
+%type=1 notch induced by initial history field:
+%       H_0(x) = B*Gc/(4*l0)*(1 - 2*d(x)/l0)  if d(x) <= l0/2, else 0
+%       with d(x) the distance from the segment (x_start,y_loc)-(x_end,y_loc).
+%       Gc/(4*l0) is the H that yields c = 1/2, so B >> 1 gives c_min ~ 1/(1+B).
 
 % Phase field parameters (for fracture mechanics)
 PHASE_FIELD = struct('length_scale', 7.5e-3, 'degradation', 0, 'energy_release', 2.7e-3);
@@ -98,26 +106,53 @@ gauss_weights = repmat(jacobian * wref, nCells, 1);
 % 5) Optional notch: remove particles in cells that have a vertex on
 % y = NOTCH.y_location, from the left boundary up to specimen center.
 if NOTCH.enabled
-    tol = 1e-12;
-    x_center = DOMAIN.min_x + 0.5 * DOMAIN.sizex;
+    if NOTCH.type==0
+        tol = 1e-12;
+        x_center = DOMAIN.min_x + 0.5 * DOMAIN.sizex;
+        
+        x_left = Xc - 0.5 * hx;
+        x_right = Xc + 0.5 * hx;
+        y_bottom = Yc - 0.5 * hy;
+        y_top = Yc + 0.5 * hy;
+        
+        has_vertex_on_notch_y = (abs(y_bottom - NOTCH.y_location) < tol) | ...
+            (abs(y_top - NOTCH.y_location) < tol);
+        in_left_half = x_right <= (x_center + tol);
+        notch_cells = has_vertex_on_notch_y & in_left_half;
+        
+        % Map each generated particle to its parent cell and remove particles
+        % that belong to notch cells.
+        cell_id = repmat((1:nCells)', 1, nq);
+        particle_keep = ~notch_cells(cell_id(:));
+        
+        mat_points = mat_points(particle_keep, :);
+        gauss_weights = gauss_weights(particle_keep);
 
-    x_left = Xc - 0.5 * hx;
-    x_right = Xc + 0.5 * hx;
-    y_bottom = Yc - 0.5 * hy;
-    y_top = Yc + 0.5 * hy;
+        H_init = zeros(size(mat_points, 1), 1);
 
-    has_vertex_on_notch_y = (abs(y_bottom - NOTCH.y_location) < tol) | ...
-                            (abs(y_top - NOTCH.y_location) < tol);
-    in_left_half = x_right <= (x_center + tol);
-    notch_cells = has_vertex_on_notch_y & in_left_half;
+    else % notch induced by initial history field
+        p_start = [NOTCH.x_start, NOTCH.y_location];
+        p_end   = [NOTCH.x_end,   NOTCH.y_location];
 
-    % Map each generated particle to its parent cell and remove particles
-    % that belong to notch cells.
-    cell_id = repmat((1:nCells)', 1, nq);
-    particle_keep = ~notch_cells(cell_id(:));
+        % Distance of every material point from the notch segment
+        d_notch = distance_to_segment(mat_points(:,1), mat_points(:,2), p_start, p_end);
 
-    mat_points = mat_points(particle_keep, :);
-    gauss_weights = gauss_weights(particle_keep);
+        l0 = PHASE_FIELD.length_scale;
+        Gc = PHASE_FIELD.energy_release;
+
+        % Gc/(4*l0) is the history value that gives c = 1/2 for this solver
+        % (phase-field eq. reads (1 + 4*l0*(1-k)*H/Gc)*c - 4*l0^2*lap(c) = 1),
+        % so B sets how broken the notch is: c_min ~ 1/(1 + B).
+        H_init = zeros(size(mat_points, 1), 1);
+        in_band = d_notch <=  l0;
+        H_init(in_band) = NOTCH.B * Gc / (4 * l0) * (1 -  d_notch(in_band) / l0);
+
+        fprintf('History-field notch: %d particles seeded, max H_0 = %.3e\n', ...
+            sum(in_band), max(H_init));
+    end
+
+else
+    H_init = zeros(size(mat_points, 1), 1);
 end
 
 NP = size(mat_points, 1);
@@ -371,8 +406,43 @@ function [points, weights] = get_gauss_quadrature(n)
             error('Gauss quadrature only supports 1-5 points');
     end
 end
+function d = distance_to_segment(x, y, p_start, p_end)
+    % Distance of each point (x(i), y(i)) from the straight segment p_start-p_end.
+    % x, y      : column vectors of coordinates
+    % p_start   : [x1 y1] first endpoint of the notch line
+    % p_end     : [x2 y2] second endpoint of the notch line
+    % d         : column vector, d(i) = dist((x(i),y(i)), segment)
+    %
+    % The projection parameter t is clamped to [0,1], so points beyond the
+    % endpoints measure the distance from the endpoint (rounded crack tip),
+    % not from the infinite line.
+
+    vx = p_end(1) - p_start(1);
+    vy = p_end(2) - p_start(2);
+    len2 = vx^2 + vy^2;
+
+    if len2 < eps
+        % Degenerate segment: distance from the single point p_start
+        d = sqrt((x - p_start(1)).^2 + (y - p_start(2)).^2);
+        return
+    end
+
+    % Parametric projection of each point onto the (infinite) line
+    t = ((x - p_start(1)) * vx + (y - p_start(2)) * vy) / len2;
+
+    % Clamp to the segment
+    t = min(max(t, 0), 1);
+
+    % Closest point on the segment and its distance
+    cx = p_start(1) + t * vx;
+    cy = p_start(2) + t * vy;
+
+    d = sqrt((x - cx).^2 + (y - cy).^2);
+end
 
 function str = bool2str(val)
     if val, str = 'true'; else str = 'false'; end
 end
+                    
+
                     

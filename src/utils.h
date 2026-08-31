@@ -141,6 +141,11 @@ void append_step_timing_row(const std::string& output_dir,
 // Both assemblers re-read k_p from dprops on every call, so overwriting it once is enough.
 void apply_k_p_override(particles_t& ptcls, double k_p_override);
 
+// Load factor for the body force at a given global step: lambda = min(1, step/ramp_steps),
+// or 1 when ramp_steps <= 0 (no ramp). Keyed on the global step rather than on the loop index
+// so that a run restarted mid-ramp resumes at the load level it left off at.
+double gravity_load_factor(int current_step, int gravity_ramp_steps);
+
 // ---------------------------------------------------------------------------
 //  Grid bookkeeping and diagnostics
 // ---------------------------------------------------------------------------
