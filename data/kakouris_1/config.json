@@ -23,7 +23,7 @@
   "export_every_step_tstop": 7000,
 
   "restart_every_steps": 1000,
-  "restart_window_every": 100,
+  "restart_window_every": 10,
   "restart_every_step_tstart": 5400,
   "restart_every_step_tstop": 7000,
 
@@ -34,7 +34,7 @@
   "tol_ph": 1.0e-6,
   "tol_el": 1.0e-5,
 
-  "start_step": 5600,
+  "start_step": 5620,
 
   "update_particle_volume": false,
   "k_p_override": 1.0e-6,
