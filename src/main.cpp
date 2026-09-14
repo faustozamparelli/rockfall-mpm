@@ -146,9 +146,17 @@ int main(int argc, char** argv) {
         auto particle_Bmatrices = EL_assembler.compute_B_matrices(ptcls);
         add_timing("B_matrix_precompute", t_bmats_start);
 
+        // 2b.1) Nodal support volume, needed by the DOF mapping below to screen out nodes that
+        // hold almost no material. Computed here rather than at 2g because grid_vars is not
+        // cleaned until later; the export copy is taken from this same vector.
+        const std::vector<double> nodal_volume = compute_nodal_volume(ptcls, num_nodes);
+        const double min_nodal_volume =
+            settings.min_nodal_volume_frac * ptcls.grid.hx() * ptcls.grid.hy();
+
         // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
         const auto t_dof_el_start = clock::now();
-        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(ptcls, bc_info, bc_info_val);
+        auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(
+            ptcls, bc_info, bc_info_val, nodal_volume, min_nodal_volume);
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
@@ -171,8 +179,9 @@ int main(int argc, char** argv) {
             std::fill(values.begin(), values.end(), 0.0);
         }
 
-        // 2g) recompute nodal volume V_I = sum_p N_I(x_p)*V_p for diagnostic export
-        compute_nodal_volume(ptcls, grid_vars, num_nodes);
+        // 2g) publish the nodal volume computed at 2b.1 for diagnostic export (the particle
+        // positions have not moved since, so it is the same field)
+        grid_vars["V_I_g"] = nodal_volume;
 
          //external forces for current time step
         // The body force is scaled by the gravity ramp load factor; F_ext_0 above already
@@ -227,9 +236,7 @@ int main(int argc, char** argv) {
                 c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.output_dir);
                 add_timing("phasefield_linear_solve", t_pf_solve_start);
 
-                // Clamp to [0,1]: the analytical solution is non-negative but the
-                // Laplacian term can push near-crack nodes slightly below zero.
-                c = c.cwiseMax(1e-12).cwiseMin(1.0);
+                std::cout << "    Phase field solution: min(c) = " << c.minCoeff() << ", max(c) = " << c.maxCoeff() << "\n";
 
                 PF_assembler.map_dof_vec_to_gridvar(c, grid_vars, "ph_field_g", PF_dof_map);
                 

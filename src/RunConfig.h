@@ -110,6 +110,16 @@ struct RunConfig {
     // collapse), the run stops converging at the critical lambda, which is the result, not a
     // solver failure to be tuned away. N then sets the resolution on that critical value.
     int gravity_ramp_steps{};
+
+    // Smallest nodal support volume, as a fraction of a grid cell (hx*hy), for which a node is
+    // given free elasticity DOFs. MPM activates a node whenever a particle's cell touches it, so
+    // a node can hold ~1e-10 of a cell volume and still carry two unknowns; its stiffness row
+    // scales with that volume, K goes near-singular there, and the force-residual convergence
+    // test cannot see the resulting displacement error. Nodes below the threshold are left out of
+    // the free block (equivalent to pinning them), which does not change the physics because they
+    // carry no material. Prescribed DOFs are never suppressed. 0 = no screening (legacy
+    // behaviour); 0.03 removes the support-driven ill-conditioning without touching real nodes.
+    double min_nodal_volume_frac{};
 };
 
 // =============================================================================
@@ -127,7 +137,8 @@ inline const std::vector<std::string>& required_config_keys() {
         "export_every_step_tstop", "restart_every_steps", "restart_window_every",
         "restart_every_step_tstart", "restart_every_step_tstop", "boundary_alpha",
         "elasticity_diag_reg", "phasefield_diag_reg", "tol_ph", "tol_el", "start_step",
-        "update_particle_volume", "k_p_override", "gravity_ramp_steps"
+        "update_particle_volume", "k_p_override", "gravity_ramp_steps",
+        "min_nodal_volume_frac"
     };
     return keys;
 }
@@ -186,6 +197,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("update_particle_volume").get_to(s.update_particle_volume);
     j.at("k_p_override").get_to(s.k_p_override);
     j.at("gravity_ramp_steps").get_to(s.gravity_ramp_steps);
+    j.at("min_nodal_volume_frac").get_to(s.min_nodal_volume_frac);
 }
 
 // =============================================================================
@@ -436,7 +448,11 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << "Gravity ramp                         : "
               << (settings.gravity_ramp_steps > 0
                       ? "linear over " + std::to_string(settings.gravity_ramp_steps) + " step(s)"
-                      : std::string("none (full body force from step 1)")) << "\n";
+                      : std::string("none (full body force from step 1)")) << "\n"
+              << "Min nodal support for a free DOF     : "
+              << (settings.min_nodal_volume_frac > 0.0
+                      ? std::to_string(settings.min_nodal_volume_frac) + " of a cell"
+                      : std::string("none (every touched node gets DOFs)")) << "\n";
 
     return settings;
 }

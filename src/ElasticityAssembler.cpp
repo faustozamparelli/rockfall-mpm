@@ -443,7 +443,9 @@ void ElasticityAssembler::compute_History_Field(
 ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     particles_t& p,
     const std::map<std::string, std::vector<int>>& node_info,
-    const std::map<std::string, std::vector<double>>& node_info_val)
+    const std::map<std::string, std::vector<double>>& node_info_val,
+    const std::vector<double>& nodal_volume,
+    double min_nodal_volume)
 {
     idx_t num_nodes = p.grid.num_global_nodes();
 
@@ -467,25 +469,42 @@ ElasticityDOFMapping ElasticityAssembler::compute_elasticity_dof_mapping(
     idx_t ndir_y = 0;
 
     // Identify active nodes
+    const bool screen_support = (min_nodal_volume > 0.0);
+    idx_t n_starved = 0;
+    std::vector<char> visited(num_nodes, 0);
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {
             idx_t gnode = icell.gt(inode);
-            if (dof_map.pivot.x[gnode] != 0 && dof_map.pivot.y[gnode] != 0) {
+            if (visited[gnode]) {
                 continue; // already processed
             }
+            visited[gnode] = 1;
+
+            // A node holding almost no material gets no free DOF: its stiffness row scales with
+            // V_I, so solving for it turns a residual at the tolerance into an unbounded
+            // displacement. Prescribed DOFs are unaffected.
+            const bool starved = screen_support && (nodal_volume[gnode] < min_nodal_volume);
+            if (starved) ++n_starved;
+
             if (bc_x[gnode] == 1) {
                 dof_map.pivot.x[gnode] = -(++ndir_x); // Dirichlet node: negative value
-            } else if (bc_x[gnode] == 0) {
+            } else if (bc_x[gnode] == 0 && !starved) {
                 dof_map.pivot.x[gnode] = ++ndof_x;
             } // else: leave as 0 (inactive)
 
             if (bc_y[gnode] == 1) {
                 dof_map.pivot.y[gnode] = -(++ndir_y); // Dirichlet node: negative value
-            } else if (bc_y[gnode] == 0) {
+            } else if (bc_y[gnode] == 0 && !starved) {
                 dof_map.pivot.y[gnode] = ++ndof_y;
             } // else: leave as 0 (inactive)
         }
+    }
+
+    if (n_starved > 0) {
+        std::cout << "  Under-supported nodes suppressed: " << n_starved
+                  << " (V_I < " << std::scientific << std::setprecision(3) << min_nodal_volume
+                  << std::defaultfloat << ")\n";
     }
 
     // Set DOF counts

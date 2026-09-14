@@ -150,6 +150,11 @@ double gravity_load_factor(int current_step, int gravity_ramp_steps);
 //  Grid bookkeeping and diagnostics
 // ---------------------------------------------------------------------------
 
+// Nodal support volume V_I = sum_p N_I(x_p) * V_p, returned rather than written into grid_vars.
+// The DOF maps need it before grid_vars is cleaned, so it is computed once per step right after
+// the connectivity is rebuilt and the export copy is taken from the same vector.
+std::vector<double> compute_nodal_volume(const particles_t& ptcls, idx_t num_nodes);
+
 // Recompute the nodal volume V_I = sum_p N_I(x_p) * V_p into grid_vars["V_I_g"] (export only:
 // nothing in the solve reads it back).
 void compute_nodal_volume(const particles_t& ptcls,

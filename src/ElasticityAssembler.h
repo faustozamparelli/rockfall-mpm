@@ -83,10 +83,21 @@ public:
     // Precomputes strain-displacement B-matrices for all particles
     particle_Bmatrices compute_B_matrices(particles_t& p);
     
-    // Computes the DOF mapping
+    // Computes the DOF mapping.
+    //
+    // A node is activated when a particle's cell touches it, which admits nodes holding almost
+    // no material: V_I can fall to ~1e-10 against a cell volume of 1.6e-5. Such a node still
+    // carries a full DOF pair, its stiffness row scales with V_I, and K becomes near-singular
+    // there (the MPM analogue of the cut-FEM small-cell problem). nodal_volume/min_nodal_volume
+    // suppress those: a free DOF whose V_I falls below min_nodal_volume is left inactive
+    // (pivot 0), which the assembly and the DOF<->grid maps already treat as a homogeneous
+    // Dirichlet condition. Prescribed (Dirichlet) DOFs are never suppressed, so no boundary
+    // condition can be dropped this way. min_nodal_volume <= 0 disables the test entirely.
     ElasticityDOFMapping compute_elasticity_dof_mapping(particles_t& p,
         const std::map<std::string, std::vector<int>>& node_info,
-        const std::map<std::string, std::vector<double>>& node_info_val);
+        const std::map<std::string, std::vector<double>>& node_info_val,
+        const std::vector<double>& nodal_volume,
+        double min_nodal_volume);
     
     // Maps from grid node and component to global DOF index
     idx_t grid_to_dof_mapping(

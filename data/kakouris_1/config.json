@@ -31,12 +31,13 @@
 
   "elasticity_diag_reg": 0.0,
   "phasefield_diag_reg": 0.0,
-  "tol_ph": 1.0e-6,
+  "tol_ph": 1.0e-4,
   "tol_el": 1.0e-5,
 
-  "start_step": 5620,
+  "start_step": 5650,
 
   "update_particle_volume": false,
   "k_p_override": 1.0e-6,
-  "gravity_ramp_steps": 0
+  "gravity_ramp_steps": 0,
+  "min_nodal_volume_frac": 0.03
 }

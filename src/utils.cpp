@@ -585,17 +585,21 @@ double gravity_load_factor(int current_step, int gravity_ramp_steps) {
 //  Grid bookkeeping and diagnostics
 // ---------------------------------------------------------------------------
 
-void compute_nodal_volume(const particles_t& ptcls,
-                          std::map<std::string, std::vector<double>>& grid_vars,
-                          idx_t num_nodes) {
+std::vector<double> compute_nodal_volume(const particles_t& ptcls, idx_t num_nodes) {
     const auto& V_p_arr = ptcls.dprops.at("V_p");
-    auto& V_I_g = grid_vars["V_I_g"];
-    V_I_g.assign(num_nodes, 0.0);
+    std::vector<double> V_I(num_nodes, 0.0);
     for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
         auto icell = ptcls.grid[ptcls.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode)
-            V_I_g[icell.gt(inode)] += icell.shp(ptcls.x[ip], ptcls.y[ip], inode) * V_p_arr[ip];
+            V_I[icell.gt(inode)] += icell.shp(ptcls.x[ip], ptcls.y[ip], inode) * V_p_arr[ip];
     }
+    return V_I;
+}
+
+void compute_nodal_volume(const particles_t& ptcls,
+                          std::map<std::string, std::vector<double>>& grid_vars,
+                          idx_t num_nodes) {
+    grid_vars["V_I_g"] = compute_nodal_volume(ptcls, num_nodes);
 }
 
 idx_t flag_particles_leaving_grid(const particles_t& ptcls,
