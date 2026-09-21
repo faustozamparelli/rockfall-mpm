@@ -57,6 +57,9 @@ struct RunConfig {
     bool is_elasticity{};
     bool is_plane_stress{};
     bool enable_boundary_tracking{};
+    // false = stationary (quasi-static), true = transient (dynamic). Not yet read by the
+    // solver; the time loop is currently quasi-static regardless of this flag.
+    bool is_transient{};
 
     // "x" or "y" in the config. Selects which component the load-path diagnostic reports; it
     // does not affect the solve. Differs between the two Kakouris cases.
@@ -131,6 +134,7 @@ struct RunConfig {
 inline const std::vector<std::string>& required_config_keys() {
     static const std::vector<std::string> keys = {
         "is_phase_field", "is_elasticity", "is_plane_stress", "enable_boundary_tracking",
+        "is_transient",
         "load_direction", "particle_export_format", "particle_fields_to_export",
         "grid_fields_to_export", "data_file", "isMPM", "n_time_it", "n_ext_it", "n_int_it",
         "export_every_steps", "export_window_every", "export_every_step_tstart",
@@ -161,6 +165,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("is_elasticity").get_to(s.is_elasticity);
     j.at("is_plane_stress").get_to(s.is_plane_stress);
     j.at("enable_boundary_tracking").get_to(s.enable_boundary_tracking);
+    j.at("is_transient").get_to(s.is_transient);
     {
         // Older configs wrote this as a bool, so name the mapping in the error rather than
         // letting nlohmann report a bare type mismatch.
@@ -452,7 +457,9 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << "Min nodal support for a free DOF     : "
               << (settings.min_nodal_volume_frac > 0.0
                       ? std::to_string(settings.min_nodal_volume_frac) + " of a cell"
-                      : std::string("none (every touched node gets DOFs)")) << "\n";
+                      : std::string("none (every touched node gets DOFs)")) << "\n"
+              << "Regime                                : "
+              << (settings.is_transient ? "transient" : "stationary") << "\n";
 
     return settings;
 }

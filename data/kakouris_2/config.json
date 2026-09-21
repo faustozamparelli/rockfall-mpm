@@ -4,6 +4,7 @@
   "is_elasticity": true,
   "is_plane_stress": false,
   "enable_boundary_tracking": false,
+  "is_transient": false,
   "load_direction": "x",
 
   "particle_export_format": "vtp",

@@ -135,6 +135,7 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     const auto& t_x_p = p.dprops.at("t_x_p");
     const auto& t_y_p = p.dprops.at("t_y_p");
     const auto& V_p = p.dprops.at("V_p");
+    const auto& rho_p = p.dprops.at("rho_p");
     auto& f_ext_x_p = p.dprops["f_ext_x_p"];
     auto& f_ext_y_p = p.dprops["f_ext_y_p"];
 
@@ -147,14 +148,17 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
 
         double t_x = t_x_p[ip];  // Traction force x-component
         double t_y = t_y_p[ip];  // Traction force y-component
-        
-        // Get particle volume 
+
+        // Get particle volume and density
         double Vp = V_p[ip];
-        
-        // Compute total external forces: body forces (volumetric) + traction forces (surface)
-        // Body forces are multiplied by volume, traction forces are applied directly
-        double f_ext_x = b_x * Vp + t_x * Vp;
-        double f_ext_y = b_y * Vp + t_y * Vp;
+        double rho = rho_p[ip];
+
+        // Compute total external forces: body forces (specific force, e.g. gravitational
+        // acceleration, times mass rho*V; rho == 1 reduces to the old volume-only behavior) +
+        // traction forces (surface force times volume, the particle's stand-in for the
+        // boundary patch it represents)
+        double f_ext_x = b_x * rho * Vp + t_x * Vp;
+        double f_ext_y = b_y * rho * Vp + t_y * Vp;
         
         // Store external forces in particle properties
         f_ext_x_p[ip] = f_ext_x;
@@ -172,6 +176,26 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
           map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, dof_map);
 
     return f_ext;
+}
+
+// Function to compute nodal momentum from particle mass and velocity
+void ElasticityAssembler::compute_nodal_momentum(
+    particles_t& p,
+    std::map<std::string, std::vector<double>>& grid_vars) {
+
+    const auto& M_p  = p.dprops.at("M_p");
+    const auto& vx_p = p.dprops.at("vx_p");
+    const auto& vy_p = p.dprops.at("vy_p");
+    auto& mom_x_p = p.dprops.at("mom_x_p");
+    auto& mom_y_p = p.dprops.at("mom_y_p");
+
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        mom_x_p[ip] = M_p[ip] * vx_p[ip];
+        mom_y_p[ip] = M_p[ip] * vy_p[ip];
+    }
+
+    p.p2g(grid_vars, {"mom_x_p"}, {"mom_x_g"});
+    p.p2g(grid_vars, {"mom_y_p"}, {"mom_y_g"});
 }
 
 // Function to compute constitutive matrices for all particles

@@ -147,8 +147,7 @@ int main(int argc, char** argv) {
         add_timing("B_matrix_precompute", t_bmats_start);
 
         // 2b.1) Nodal support volume, needed by the DOF mapping below to screen out nodes that
-        // hold almost no material. Computed here rather than at 2g because grid_vars is not
-        // cleaned until later; the export copy is taken from this same vector.
+        // hold almost no material. 
         const std::vector<double> nodal_volume = compute_nodal_volume(ptcls, num_nodes);
         const double min_nodal_volume =
             settings.min_nodal_volume_frac * ptcls.grid.hx() * ptcls.grid.hy();
@@ -185,12 +184,20 @@ int main(int argc, char** argv) {
 
          //external forces for current time step
         // The body force is scaled by the gravity ramp load factor; F_ext_0 above already
-        // carries the previous step's factor, so DF_ext is the increment (lambda_n - lambda_n-1)*F_g.
+        // carries the previous step's factor, so DF_ext is the increment
         const double body_force_factor = gravity_load_factor(current_step, settings.gravity_ramp_steps);
         if (settings.gravity_ramp_steps > 0) {
             std::cout << "  Gravity load factor: " << std::fixed << std::setprecision(4)
                       << body_force_factor << std::defaultfloat << "\n";
         }
+        if (settings.is_transient) {
+            // compute nodal mass
+            ptcls.p2g(grid_vars, {"M_p"}, {"M_g"});
+
+            // compute nodal momentum
+            EL_assembler.compute_nodal_momentum(ptcls, grid_vars);
+        }
+
         F_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
                                                           body_force_factor);
         // increment of external forces  -  non zero only in the degrees of freedom
@@ -283,7 +290,7 @@ int main(int argc, char** argv) {
                 for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
                     std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
                     const auto t_inner_start = clock::now();
-                   
+
                      // 4b) compute constitutive matrices for all particles
                     const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
                     const auto t_constitutive_start = clock::now();

@@ -120,6 +120,12 @@ public:
         const ElasticityDOFMapping& dof_map,
         double body_force_factor = 1.0);
 
+    // Computes nodal momentum (mom_x_g, mom_y_g) from particle mass and velocity via p2g.
+    // Assumes nodal mass (M_g) has already been mapped to grid_vars.
+    void compute_nodal_momentum(
+        particles_t& p,
+        std::map<std::string, std::vector<double>>& grid_vars);
+
     // Computes constitutive matrices for all particles
     void compute_constitutive_matrices(particles_t& p,
                                        const ParticleStrainState* strain_state,

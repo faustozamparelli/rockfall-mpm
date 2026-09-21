@@ -18,7 +18,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 add_subdirectory(external/eigen)
 find_package(ZLIB REQUIRED)
 find_package(CGAL REQUIRED)
-find_package(SuiteSparse REQUIRED)
+find_package(SuiteSparse QUIET)
 
 find_path(SUITESPARSE_INCLUDE_DIR NAMES umfpack.h PATH_SUFFIXES suitesparse)
 if (SUITESPARSE_INCLUDE_DIR)
