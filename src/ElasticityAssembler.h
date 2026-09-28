@@ -126,6 +126,11 @@ public:
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars);
 
+    void compute_nodal_velocity(
+        particles_t& p,
+        std::map<std::string, std::vector<double>>& grid_vars,
+        const std::map<std::string, std::vector<int>>& bc_info);
+
     // Computes constitutive matrices for all particles
     void compute_constitutive_matrices(particles_t& p,
                                        const ParticleStrainState* strain_state,
@@ -161,7 +166,7 @@ public:
         const std::vector<Eigen::Matrix3d>& D_matrices,
         ParticleStressState& stress_state);
 
-    // Computes internal force increment from stress_state and reference sigma_p in ptcls.dprops
+    // Computes internal force from stress_state
     Eigen::VectorXd compute_internal_forces(
         particles_t& p,
         const ParticleStressState& stress_state,

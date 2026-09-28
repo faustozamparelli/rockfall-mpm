@@ -57,9 +57,9 @@ struct RunConfig {
     bool is_elasticity{};
     bool is_plane_stress{};
     bool enable_boundary_tracking{};
-    // false = stationary (quasi-static), true = transient (dynamic). Not yet read by the
-    // solver; the time loop is currently quasi-static regardless of this flag.
+    // false = stationary (quasi-static), true = transient (dynamic)
     bool is_transient{};
+    double dt{};   // time step size, only used if is_transient = true
 
     // "x" or "y" in the config. Selects which component the load-path diagnostic reports; it
     // does not affect the solve. Differs between the two Kakouris cases.
@@ -134,7 +134,7 @@ struct RunConfig {
 inline const std::vector<std::string>& required_config_keys() {
     static const std::vector<std::string> keys = {
         "is_phase_field", "is_elasticity", "is_plane_stress", "enable_boundary_tracking",
-        "is_transient",
+        "is_transient", "dt",
         "load_direction", "particle_export_format", "particle_fields_to_export",
         "grid_fields_to_export", "data_file", "isMPM", "n_time_it", "n_ext_it", "n_int_it",
         "export_every_steps", "export_window_every", "export_every_step_tstart",
@@ -166,6 +166,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("is_plane_stress").get_to(s.is_plane_stress);
     j.at("enable_boundary_tracking").get_to(s.enable_boundary_tracking);
     j.at("is_transient").get_to(s.is_transient);
+    j.at("dt").get_to(s.dt);
     {
         // Older configs wrote this as a bool, so name the mapping in the error rather than
         // letting nlohmann report a bare type mismatch.
@@ -203,6 +204,10 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("k_p_override").get_to(s.k_p_override);
     j.at("gravity_ramp_steps").get_to(s.gravity_ramp_steps);
     j.at("min_nodal_volume_frac").get_to(s.min_nodal_volume_frac);
+
+    if (s.is_transient && s.dt <= 0.0) {
+        throw std::runtime_error("dt must be positive when is_transient = true");
+    }
 }
 
 // =============================================================================
@@ -460,6 +465,11 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
                       : std::string("none (every touched node gets DOFs)")) << "\n"
               << "Regime                                : "
               << (settings.is_transient ? "transient" : "stationary") << "\n";
+    std::cout << "Time step size                        : ";
+    if (settings.is_transient)
+        std::cout << std::scientific << settings.dt << std::defaultfloat << "\n";
+    else
+        std::cout << "N/A\n";
 
     return settings;
 }

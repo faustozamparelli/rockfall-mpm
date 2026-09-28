@@ -498,9 +498,7 @@ void write_restart_checkpoint(const std::string& filename,
     if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
     out["grid_properties"] = grid_properties;
     out["saved_step"] = step;
-    // Only Method B's per-direction running sums are genuine accumulations across steps, so
-    // they are the only load-path state that must survive a restart. Method D (F_load_from_int)
-    // is recomputed each step from F_ext_0 + DF_int_converged and is intentionally not saved.
+    
     out["F_load_top_accumulated_x"] = F_load_top_accumulated_x;
     out["F_load_top_accumulated_y"] = F_load_top_accumulated_y;
 

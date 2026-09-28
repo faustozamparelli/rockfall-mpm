@@ -5,6 +5,7 @@
   "is_plane_stress": false,
   "enable_boundary_tracking": false,
   "is_transient": false,
+  "dt": 0.0,
   "load_direction": "y",
 
   "particle_export_format": "vtp",

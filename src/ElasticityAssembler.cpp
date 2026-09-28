@@ -198,6 +198,48 @@ void ElasticityAssembler::compute_nodal_momentum(
     p.p2g(grid_vars, {"mom_y_p"}, {"mom_y_g"});
 }
 
+// Function to compute nodal velocity from nodal momentum and mass
+void ElasticityAssembler::compute_nodal_velocity(
+    particles_t& p,
+    std::map<std::string, std::vector<double>>& grid_vars,
+    const std::map<std::string, std::vector<int>>& bc_info) {
+    
+    const auto& M_g = grid_vars.at("M_g");
+    auto& mom_x_g = grid_vars.at("mom_x_g");
+    auto& mom_y_g = grid_vars.at("mom_y_g");
+    auto& vx_g = grid_vars.at("vx_g");
+    auto& vy_g = grid_vars.at("vy_g");
+
+    const double mass_tol = 1e-10 * *std::max_element(M_g.begin(), M_g.end());
+    const auto& bc_x = bc_info.at("bc_x");
+    const auto& bc_y = bc_info.at("bc_y");
+
+
+    for (idx_t i = 0; i < p.grid.num_global_nodes(); ++i) {
+
+        // Velocity from momentum, only on nodes with non-negligible mass
+        if (M_g[i] > mass_tol) {
+            vx_g[i] = mom_x_g[i] / M_g[i];
+            vy_g[i] = mom_y_g[i] / M_g[i];
+        } else {
+            vx_g[i] = 0.0;
+            vy_g[i] = 0.0;
+        }
+
+        // Dirichlet nodes (for the moment only fixed BCs): zero velocity and momentum,
+        // whatever their mass
+        if (bc_x[i] == 1) {
+            vx_g[i] = 0.0;
+            mom_x_g[i] = 0.0;
+        }
+        if (bc_y[i] == 1) {
+            vy_g[i] = 0.0;
+            mom_y_g[i] = 0.0;
+        }
+    }
+
+}
+
 // Function to compute constitutive matrices for all particles
 void ElasticityAssembler::compute_constitutive_matrices(
     particles_t& p,
@@ -868,9 +910,6 @@ void ElasticityAssembler::compute_stress(
     stress_state.sxx.resize(p.num_particles);
     stress_state.syy.resize(p.num_particles);
     stress_state.sxy.resize(p.num_particles);
-    const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
-    const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
-    const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -946,7 +985,7 @@ void ElasticityAssembler::compute_strain(
     }
 }
 
-// Function to compute internal force increment from particle stresses
+// Function to compute internal force from particle stresses
 Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     particles_t& p,
     const ParticleStressState& stress_state,
@@ -961,32 +1000,20 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     idx_t num_nodes = p.grid.num_global_nodes();
     auto& f_int_x_g = grid_vars["f_int_x_g"];
     auto& f_int_y_g = grid_vars["f_int_y_g"];
-    const auto& V_p = p.dprops.at("V_p");
-    const auto& sigma_xx_p = p.dprops.at("sigma_xx_p");
-    const auto& sigma_yy_p = p.dprops.at("sigma_yy_p");
-    const auto& sigma_xy_p = p.dprops.at("sigma_xy_p");
+    const auto& V_p = p.dprops.at("V_p");   
     std::fill(f_int_x_g.begin(), f_int_x_g.end(), 0.0);
     std::fill(f_int_y_g.begin(), f_int_y_g.end(), 0.0);
 
     // Loop over all particles
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
         // Get particle volume
-        double A_p = V_p[ip]; 
-
-        // Read reference stress (sigma_p) from particle properties
-        Eigen::Vector3d sigma_ip;
-        sigma_ip << sigma_xx_p[ip],
-               sigma_yy_p[ip],
-               sigma_xy_p[ip];
-
+        double Vp = V_p[ip]; 
+    
         // Read current stress from returned stress state
         Eigen::Vector3d stress_state_ip;
         stress_state_ip << stress_state.sxx[ip],
                    stress_state.syy[ip],
                    stress_state.sxy[ip];
-
-        // Stress increment: (sigma_p - sigma_0)
-        Eigen::Vector3d sigma_increment = stress_state_ip - sigma_ip;
 
         // Loop over local particle-node entries (4 nodes for quadrilateral)
         for (int inode = 0; inode < 4; ++inode) {
@@ -995,8 +1022,8 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
             // Get B-matrix for this particle-node combination
             const auto& B_ip = particle_Bmatrices[ip][inode].matrix;
             
-            // Compute force contributions: f = B^T * (sigma_p - sigma_0) * A_p
-            Eigen::Vector2d f_node = B_ip.transpose() * sigma_increment * A_p;
+            // Compute force contributions: f = B^T * sigma_p  * V_p
+            Eigen::Vector2d f_node = B_ip.transpose() * stress_state_ip * Vp;
             
             // Update grid internal forces
             f_int_x_g[global_node] += f_node(0);

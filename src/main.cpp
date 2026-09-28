@@ -227,250 +227,311 @@ int main(int argc, char** argv) {
 
         }
 
-        // Save committed stress from previous step for incremental force computation
-        const std::vector<double> sigma_xx_old = ptcls.dprops.at("sigma_xx_p");
-        const std::vector<double> sigma_yy_old = ptcls.dprops.at("sigma_yy_p");
-        const std::vector<double> sigma_xy_old = ptcls.dprops.at("sigma_xy_p");
+        // Save committed stress from previous step and compute internal forces at the beginning of the time step
+        ParticleStressState committed_stress_state(ptcls.num_particles);
+        committed_stress_state.sxx = ptcls.dprops.at("sigma_xx_p");
+        committed_stress_state.syy = ptcls.dprops.at("sigma_yy_p");
+        committed_stress_state.sxy = ptcls.dprops.at("sigma_xy_p");
+        Eigen::VectorXd F_int_0(EL_system_size);
+        F_int_0 = EL_assembler.compute_internal_forces(ptcls, committed_stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
 
         const auto t_ext_loop_start = clock::now();
-        for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
-            std::cout << BOLD << "  --- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
-            ParticleHistoryState history_state(ptcls.num_particles);
+        if (!settings.is_transient) {
+            // implicit quasi-static: staggered algorithm
+            for (int ext_it = 0; ext_it < max_ext_it; ++ext_it) {
+                std::cout << BOLD << "  --- EXTERNAL ITERATION " << (ext_it + 1) << "/" << max_ext_it << " ---" << RESET << "\n\n";
+                ParticleHistoryState history_state(ptcls.num_particles);
 
-            if (settings.is_phase_field) {                
-                // 3c) Solve linear system K_ph * c = f_ph
-                const auto t_pf_solve_start = clock::now();
-                c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.output_dir);
-                add_timing("phasefield_linear_solve", t_pf_solve_start);
+                if (settings.is_phase_field) {                
+                    // 3c) Solve linear system K_ph * c = f_ph
+                    const auto t_pf_solve_start = clock::now();
+                    c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.output_dir);
+                    add_timing("phasefield_linear_solve", t_pf_solve_start);
 
-                std::cout << "    Phase field solution: min(c) = " << c.minCoeff() << ", max(c) = " << c.maxCoeff() << "\n";
+                    std::cout << "    Phase field solution: min(c) = " << c.minCoeff() << ", max(c) = " << c.maxCoeff() << "\n";
 
-                PF_assembler.map_dof_vec_to_gridvar(c, grid_vars, "ph_field_g", PF_dof_map);
-                
-                // 3d) Map phase field from grid to particles
-                ptcls.dprops.at("ph_field_p").assign(ptcls.num_particles, 0.0);
-                ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
+                    PF_assembler.map_dof_vec_to_gridvar(c, grid_vars, "ph_field_g", PF_dof_map);
+                    
+                    // 3d) Map phase field from grid to particles
+                    ptcls.dprops.at("ph_field_p").assign(ptcls.num_particles, 0.0);
+                    ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
 
-            } else {  
-                // Set phase field to 1.0 for all particles (no damage)
-                ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
-            }
-            
-        
-            
-             /*=========================================================
-                STEP 4: INTERNAL LOOP: fixed point for elasticity
-              ==========================================================*/
-            // initialize strain and stress states
-                ParticleStrainState strain_state(ptcls.num_particles);
-                ParticleStressState stress_state(ptcls.num_particles);
-                std::vector<Eigen::Matrix3d> D_matrices;
-              if (settings.is_elasticity) {
-                
-                // 4a) Initialize displacement vector and reset residual
-                Eigen::VectorXd  Du(EL_system_size);
-                Du.setZero();
-                res_u = DF_ext;
-                // Set prescribed Dirichlet increment in res_u from the start
-                {
-                    idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
-                    for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
-                        res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
-                    idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
-                    for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
-                        res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
+                } else {  
+                    // Set phase field to 1.0 for all particles (no damage)
+                    ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
                 }
-
-                // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
-                    ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
-                    : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
-                res_u += (F_ext_penalty - F_int_penalty);
-
-                for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
-                    std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
-                    const auto t_inner_start = clock::now();
-
-                     // 4b) compute constitutive matrices for all particles
-                    const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
-                    const auto t_constitutive_start = clock::now();
-                    EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress, D_matrices);
-                    add_timing("elasticity_constitutive", t_constitutive_start);
+            
+                
+                /*=========================================================
+                    STEP 4: INTERNAL LOOP: fixed point for elasticity
+                ==========================================================*/
+                // initialize strain and stress states
+                    ParticleStrainState strain_state(ptcls.num_particles);
+                    ParticleStressState stress_state(ptcls.num_particles);
+                    std::vector<Eigen::Matrix3d> D_matrices;
+                if (settings.is_elasticity) {
                     
-                    // 4c) Assemble stiffness matrix
-                    const auto t_k_start = clock::now();
-                    auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map, settings.elasticity_diag_reg);
-                    add_timing("elasticity_stiffness_assembly", t_k_start);
-                    
-                    K_el += K_penalty;
-
-
-
-                    // 4d) Solve linear system K * du = res_u
-                    const auto t_el_solve_start = clock::now();
-                    Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.output_dir);
-                    add_timing("elasticity_linear_solve", t_el_solve_start);
-
-                    const auto t_update_start = clock::now();
-
-                    // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
-                    EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
-
-                    // 4f) Compute strain state from displacement increment
-                    EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
-
-                    // 4f.1) Recompute constitutive matrices with updated strain state
-                    EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
-
-                    // 4g) Compute stress state from strain state
-                    EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
-
-                    // 4h) Compute internal force increment from particle stresses
-                    auto DF_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
-
-                    // 4i) Compute residual on degrees of freedom and map to Eigen vector
-                    res_u = (F_ext - F_ext_0) - DF_int;
-                    // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
-                    if (int_it == 0) {
+                    // 4a) Initialize displacement vector and reset residual
+                    Eigen::VectorXd  Du(EL_system_size);
+                    Du.setZero();
+                    res_u = DF_ext;
+                    // Set prescribed Dirichlet increment in res_u from the start
+                    {
                         idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
                         for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
                             res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
                         idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
                         for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
                             res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
-                    } else {
-                        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
                     }
 
                     // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                    auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
                         ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
                         : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
-                    res_u += (f_ext_penalty - f_int_penalty);
+                    res_u += (F_ext_penalty - F_int_penalty);
 
-                    add_timing("elasticity_state_update", t_update_start);
+                    for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
+                        std::cout << BOLD << "    > INTERNAL ITERATION " << (int_it + 1) << "/" << settings.n_int_it << RESET << "\n";
+                        const auto t_inner_start = clock::now();
 
-                
-                    // 4j) Check convergence
-                    double res_el_norm = res_u.norm();  // L2 norm
+                        // 4b) compute constitutive matrices for all particles
+                        const ParticleStrainState* constitutive_strain = (int_it == 0) ? nullptr : &strain_state;
+                        const auto t_constitutive_start = clock::now();
+                        EL_assembler.compute_constitutive_matrices(ptcls, constitutive_strain, settings.is_plane_stress, D_matrices);
+                        add_timing("elasticity_constitutive", t_constitutive_start);
+                        
+                        // 4c) Assemble stiffness matrix
+                        const auto t_k_start = clock::now();
+                        auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map, settings.elasticity_diag_reg);
+                        add_timing("elasticity_stiffness_assembly", t_k_start);
+                        
+                        K_el += K_penalty;
 
-                    std::cout << "    Residual norm: "
-                              << std::scientific << std::setprecision(6)
-                              << res_el_norm
-                              << std::defaultfloat << "\n\n";
 
-                    res_el_out << current_step << "," << ext_it << "," << int_it << ","
-                               << std::scientific << std::setprecision(10) << res_el_norm << "\n";
-                    res_el_out.flush();
 
-                    const auto t_inner_end = clock::now();
-                    const double t_inner_s = sec(t_inner_end - t_inner_start).count();
-                    step_timing.add("elasticity_inner_iteration_total", t_inner_s);
-                    std::cout << "    Inner iteration total [s]: " << std::fixed << std::setprecision(3)
-                              << t_inner_s << "\n\n";
+                        // 4d) Solve linear system K * du = res_u
+                        const auto t_el_solve_start = clock::now();
+                        Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.output_dir);
+                        add_timing("elasticity_linear_solve", t_el_solve_start);
 
-                    if (res_el_norm < settings.tol_el) {
-                        std::cout << "    Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
-                        break;
+                        const auto t_update_start = clock::now();
+
+                        // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
+                        EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
+
+                        // 4f) Compute strain state from displacement increment
+                        EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
+
+                        // 4f.1) Recompute constitutive matrices with updated strain state
+                        EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
+
+                        // 4g) Compute stress state from strain state
+                        EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
+
+                        // 4h) Compute internal force from particle stresses
+                        auto F_int = EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+
+                        // 4i) Compute residual on degrees of freedom and map to Eigen vector
+                        res_u = (F_ext - F_ext_0) - (F_int - F_int_0);
+                        // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
+                        if (int_it == 0) {
+                            idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                            for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
+                                res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
+                            idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
+                            for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
+                                res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
+                        } else {
+                            res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
+                        }
+
+                        // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
+                        auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                            ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
+                            : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
+                        res_u += (f_ext_penalty - f_int_penalty);
+
+                        add_timing("elasticity_state_update", t_update_start);
+
+                    
+                        // 4j) Check convergence
+                        double res_el_norm = res_u.norm();  // L2 norm
+
+                        std::cout << "    Residual norm: "
+                                << std::scientific << std::setprecision(6)
+                                << res_el_norm
+                                << std::defaultfloat << "\n\n";
+
+                        res_el_out << current_step << "," << ext_it << "," << int_it << ","
+                                << std::scientific << std::setprecision(10) << res_el_norm << "\n";
+                        res_el_out.flush();
+
+                        const auto t_inner_end = clock::now();
+                        const double t_inner_s = sec(t_inner_end - t_inner_start).count();
+                        step_timing.add("elasticity_inner_iteration_total", t_inner_s);
+                        std::cout << "    Inner iteration total [s]: " << std::fixed << std::setprecision(3)
+                                << t_inner_s << "\n\n";
+
+                        if (res_el_norm < settings.tol_el) {
+                            std::cout << "    Elasticity solver converged after " << int_it + 1 << " iterations!" << std::endl;
+                            break;
+                        }
+
+                        if (int_it == settings.n_int_it - 1) {
+                            std::cerr << "\n  ERROR: Elasticity internal loop did NOT converge after "
+                                    << settings.n_int_it << " iterations at global step " << current_step
+                                    << " (residual norm = " << std::scientific << std::setprecision(6)
+                                    << res_el_norm << ").\n"
+                                    << "  Saving emergency restart checkpoint and aborting.\n";
+
+                            const std::string emergency_file = settings.output_dir
+                                + "DATA_restart_step_" + std::to_string(current_step)
+                                + "_NO_CONVERGENCE.json";
+                            write_restart_checkpoint(emergency_file,
+                                                    ptcls,
+                                                    grid_vars,
+                                                    bc_info,
+                                                    bc_info_val,
+                                                    jfile["grid_properties"],
+                                                    current_step,
+                                                    F_load_top_accumulated_x,
+                                                    F_load_top_accumulated_y);
+                            std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
+
+                            return 1;
+                        }
+
                     }
+                }
+                const auto t_history_start = clock::now();
+                EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
+                add_timing("history_field_update", t_history_start);
 
-                    if (int_it == settings.n_int_it - 1) {
-                        std::cerr << "\n  ERROR: Elasticity internal loop did NOT converge after "
-                                  << settings.n_int_it << " iterations at global step " << current_step
-                                  << " (residual norm = " << std::scientific << std::setprecision(6)
-                                  << res_el_norm << ").\n"
-                                  << "  Saving emergency restart checkpoint and aborting.\n";
+                Eigen::VectorXd res_ph;
+                if (settings.is_phase_field) {
+                    // compute the phase-field residual
+                    const auto t_pf_res_start = clock::now();
+                    K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state, settings.phasefield_diag_reg);
+                    res_ph = K_ph * c - F_ph;
+                    add_timing("phasefield_residual_eval", t_pf_res_start);
+                } else { 
+                    res_ph = Eigen::VectorXd::Zero(PF_dof_map.total_size);
+                }
 
-                        const std::string emergency_file = settings.output_dir
-                            + "DATA_restart_step_" + std::to_string(current_step)
-                            + "_NO_CONVERGENCE.json";
-                        write_restart_checkpoint(emergency_file,
-                                                 ptcls,
-                                                 grid_vars,
-                                                 bc_info,
-                                                 bc_info_val,
-                                                 jfile["grid_properties"],
-                                                 current_step,
-                                                 F_load_top_accumulated_x,
-                                                 F_load_top_accumulated_y);
-                        std::cerr << "  Emergency restart saved to: " << emergency_file << "\n";
+                double res_ph_norm = res_ph.norm();
+                std::cout << "  Phase field residual norm: "
+                        << std::scientific << std::setprecision(6)
+                        << res_ph_norm
+                        << std::defaultfloat << std::endl;
 
-                        return 1;
-                    }
+                res_ph_out << current_step << "," << ext_it << ","
+                        << std::scientific << std::setprecision(10) << res_ph_norm << "\n";
+                res_ph_out.flush();
+                const bool ph_converged = (res_ph_norm < settings.tol_ph);
+                const bool ph_last_it   = (ext_it == max_ext_it - 1);
+                if (ph_converged) {
+                    std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
+                } else if (ph_last_it) {
+                    std::cerr << "  WARNING: Phase field staggered loop did NOT converge after "
+                            << max_ext_it << " iterations at global step " << current_step
+                            << " (residual = " << std::scientific << std::setprecision(6)
+                            << res_ph_norm << "). Committing state anyway.\n";
+                }
+                if (ph_converged || ph_last_it) {
+                    // Particle displacement increment for this step. Computed here rather than
+                    // after the loop because the out-of-grid check below has to run before the
+                    // state is committed.
+                    ptcls.dprops["Dux_p"].assign(ptcls.num_particles, 0.0);
+                    ptcls.dprops["Duy_p"].assign(ptcls.num_particles, 0.0);
+                    ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
 
+                    // Freeze particles the stepper would push outside the grid: their position is
+                    // not updated and their state is not committed below.
+                    flag_particles_leaving_grid(ptcls, particle_out_of_grid, current_step);
+
+                    // committing to dprops all the changes
+                    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                                // frozen particle: keep the state committed at the previous step
+                                if (particle_out_of_grid[ip]) continue;
+
+                                if (settings.update_particle_volume) {
+                                    const double d_exx = strain_state.exx[ip]  - ptcls.dprops["eps_xx_p"][ip];
+                                    const double d_eyy = strain_state.eyy[ip]  - ptcls.dprops["eps_yy_p"][ip];
+                                    const double d_gxy = strain_state.gxy[ip]  - ptcls.dprops["gamma_xy_p"][ip];
+                                    const double update = (1+d_exx+d_eyy);
+                                    ptcls.dprops["V_p"][ip] *= update;
+                                }
+
+                                ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
+                                ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
+                                ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
+
+                                ptcls.dprops["sigma_xx_p"][ip] = stress_state.sxx[ip];
+                                ptcls.dprops["sigma_yy_p"][ip] = stress_state.syy[ip];
+                                ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
+
+                                ptcls.dprops["H_p"][ip] = history_state.h[ip];
+                            }
+                    break;
                 }
             }
-            const auto t_history_start = clock::now();
-            EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
-            add_timing("history_field_update", t_history_start);
+        } else {
+            // explicit dynamic (USF): work in progress
 
-            Eigen::VectorXd res_ph;
-            if (settings.is_phase_field) {
-                // compute the phase-field residual
-                 const auto t_pf_res_start = clock::now();
-                 K_ph = PF_assembler.assemble_matrix(ptcls, grid_vars, PF_dof_map, &history_state, settings.phasefield_diag_reg);
-                 res_ph = K_ph * c - F_ph;
-                 add_timing("phasefield_residual_eval", t_pf_res_start);
-            } else { 
-                res_ph = Eigen::VectorXd::Zero(PF_dof_map.total_size);
+            //compute nodal velocity from particle momentum and mass
+            EL_assembler.compute_nodal_velocity(ptcls, grid_vars, bc_info);
+
+            ParticleStrainState strain_state(ptcls.num_particles);
+            ParticleStressState stress_state(ptcls.num_particles);
+            std::vector<Eigen::Matrix3d> D_matrices;
+            
+            // displacement on the grid for USF
+            const auto& vx_g = grid_vars.at("vx_g");
+            const auto& vy_g = grid_vars.at("vy_g");
+
+            std::vector<double>& Dux = grid_vars["Dux"];
+            std::vector<double>& Duy = grid_vars["Duy"];
+
+            Dux.assign(num_nodes, 0.0);
+            Duy.assign(num_nodes, 0.0);
+
+            for (idx_t i=0; i<num_nodes;++i){
+                Dux[i] = settings.dt * vx_g[i];
+                Duy[i] = settings.dt * vy_g[i];
             }
 
-            double res_ph_norm = res_ph.norm();
-            std::cout << "  Phase field residual norm: "
-                      << std::scientific << std::setprecision(6)
-                      << res_ph_norm
-                      << std::defaultfloat << std::endl;
+            EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
 
-            res_ph_out << current_step << "," << ext_it << ","
-                       << std::scientific << std::setprecision(10) << res_ph_norm << "\n";
-            res_ph_out.flush();
-            const bool ph_converged = (res_ph_norm < settings.tol_ph);
-            const bool ph_last_it   = (ext_it == max_ext_it - 1);
-            if (ph_converged) {
-                std::cout << "  Phase field solver converged after " << ext_it + 1 << " iterations!" << std::endl;
-            } else if (ph_last_it) {
-                std::cerr << "  WARNING: Phase field staggered loop did NOT converge after "
-                          << max_ext_it << " iterations at global step " << current_step
-                          << " (residual = " << std::scientific << std::setprecision(6)
-                          << res_ph_norm << "). Committing state anyway.\n";
+            // phase field solve still to be implemented
+            
+            if (!settings.is_phase_field) {
+                ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
-            if (ph_converged || ph_last_it) {
-                // Particle displacement increment for this step. Computed here rather than
-                // after the loop because the out-of-grid check below has to run before the
-                // state is committed.
-                ptcls.dprops["Dux_p"].assign(ptcls.num_particles, 0.0);
-                ptcls.dprops["Duy_p"].assign(ptcls.num_particles, 0.0);
-                ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
+            EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
+            EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
 
-                // Freeze particles the stepper would push outside the grid: their position is
-                // not updated and their state is not committed below.
-                flag_particles_leaving_grid(ptcls, particle_out_of_grid, current_step);
-
-                // committing to dprops all the changes
-                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-                            // frozen particle: keep the state committed at the previous step
-                            if (particle_out_of_grid[ip]) continue;
-
-                            if (settings.update_particle_volume) {
-                                const double d_exx = strain_state.exx[ip]  - ptcls.dprops["eps_xx_p"][ip];
-                                const double d_eyy = strain_state.eyy[ip]  - ptcls.dprops["eps_yy_p"][ip];
-                                const double d_gxy = strain_state.gxy[ip]  - ptcls.dprops["gamma_xy_p"][ip];
-                                const double update = (1+d_exx+d_eyy);
-                                ptcls.dprops["V_p"][ip] *= update;
-                            }
-
-                            ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
-                            ptcls.dprops["eps_yy_p"][ip] = strain_state.eyy[ip];
-                            ptcls.dprops["gamma_xy_p"][ip] = strain_state.gxy[ip];
-
-                            ptcls.dprops["sigma_xx_p"][ip] = stress_state.sxx[ip];
-                            ptcls.dprops["sigma_yy_p"][ip] = stress_state.syy[ip];
-                            ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
-
-                            ptcls.dprops["H_p"][ip] = history_state.h[ip];
-                        }
-                break;
+            // DEBUG: min / median / max of strain and stress, to check the USF strain update
+            {
+                auto print_stats = [](const std::string& name, std::vector<double> v) {
+                    const auto [mn, mx] = std::minmax_element(v.begin(), v.end());
+                    const double vmin = *mn, vmax = *mx;
+                    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                    std::cout << "  DEBUG " << name << ": min=" << std::scientific << std::setprecision(4)
+                              << vmin << "  median=" << v[v.size() / 2] << "  max=" << vmax
+                              << std::defaultfloat << "\n";
+                };
+                print_stats("eps_xx", strain_state.exx);
+                print_stats("eps_yy", strain_state.eyy);
+                print_stats("gam_xy", strain_state.gxy);
+                print_stats("sig_xx", stress_state.sxx);
+                print_stats("sig_yy", stress_state.syy);
+                print_stats("sig_xy", stress_state.sxy);
             }
+            // END DEBUG
+
+            std::cerr << "  ERROR: Explicit dynamic (USF) is not implemented yet. Aborting.\n";
+            return 1;
         }
         add_timing("external_loop_total", t_ext_loop_start);
 
@@ -484,7 +545,7 @@ int main(int argc, char** argv) {
         {
             const double F_load = compute_load_path_force(
                 ptcls, grid_vars, particle_Bmatrices,
-                sigma_xx_old, sigma_yy_old, sigma_xy_old,
+                committed_stress_state.sxx, committed_stress_state.syy, committed_stress_state.sxy,
                 num_nodes, settings.load_direction,
                 F_load_top_accumulated_x, F_load_top_accumulated_y);
 
