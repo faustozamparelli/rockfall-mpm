@@ -1,11 +1,12 @@
 {
 
-  "is_phase_field": false,
+  "is_phase_field": true,
   "is_elasticity": true,
   "is_plane_stress": false,
   "enable_boundary_tracking": false,
   "is_transient": true,
-  "dt": 1.0e-3,
+  "dt": 2e-4,
+  "flip_weight": 0.99,
   "load_direction": "y",
 
   "particle_export_format": "vtp",
@@ -16,8 +17,8 @@
   "isMPM": true,
 
   "n_time_it": 1,
-  "n_ext_it": 1000,
-  "n_int_it": 1000,
+  "n_ext_it": 100,
+  "n_int_it": 100,
 
   "export_every_steps": 1,
   "export_window_every": 10,
@@ -38,7 +39,7 @@
 
   "start_step": 0,
 
-  "update_particle_volume": false,
+  "update_particle_volume": true,
   "k_p_override": 1.0e-6,
   "gravity_ramp_steps": 50,
   "min_nodal_volume_frac": 0.0

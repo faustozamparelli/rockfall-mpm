@@ -6,6 +6,7 @@
   "enable_boundary_tracking": false,
   "is_transient": false,
   "dt": 0.0,
+  "flip_weight": 0.99,
   "load_direction": "y",
 
   "particle_export_format": "vtp",

@@ -61,6 +61,18 @@ int main(int argc, char** argv) {
     particles_t ptcls(jfile, grid);
     // 1c.1) Optional override of the phase-field residual stiffness k_p (no-op when 0).
     apply_k_p_override(ptcls, settings.k_p_override);
+    // 1c.2) Deformation gradient F and reference volume V0 (V = det F * V0, explicit dynamics).
+    // Created when the input file does not carry them (fresh run): F = I, V0 = initial V_p.
+    // A restart checkpoint saves all dprops, so on restart they are read back instead.
+    if (ptcls.dprops.find("F_xx_p") == ptcls.dprops.end()) {
+        ptcls.dprops["F_xx_p"].assign(ptcls.num_particles, 1.0);
+        ptcls.dprops["F_xy_p"].assign(ptcls.num_particles, 0.0);
+        ptcls.dprops["F_yx_p"].assign(ptcls.num_particles, 0.0);
+        ptcls.dprops["F_yy_p"].assign(ptcls.num_particles, 1.0);
+    }
+    if (ptcls.dprops.find("V0_p") == ptcls.dprops.end()) {
+        ptcls.dprops["V0_p"] = ptcls.dprops.at("V_p");
+    }
 
 
     // 1d) Load grid variables and node information (boundary conditions)
@@ -190,15 +202,7 @@ int main(int argc, char** argv) {
             std::cout << "  Gravity load factor: " << std::fixed << std::setprecision(4)
                       << body_force_factor << std::defaultfloat << "\n";
         }
-        if (settings.is_transient) {
-            // compute nodal mass
-            ptcls.p2g(grid_vars, {"M_p"}, {"M_g"});
-
-            // compute nodal momentum
-            EL_assembler.compute_nodal_momentum(ptcls, grid_vars);
-        }
-
-        F_ext = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
+        F_ext =EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
                                                           body_force_factor);
         // increment of external forces  -  non zero only in the degrees of freedom
         Eigen::VectorXd DF_ext = F_ext - F_ext_0;
@@ -479,6 +483,12 @@ int main(int argc, char** argv) {
         } else {
             // explicit dynamic (USF): work in progress
 
+            // compute nodal mass
+            ptcls.p2g(grid_vars, {"M_p"}, {"M_g"});
+
+            // compute nodal momentum
+            EL_assembler.compute_nodal_momentum(ptcls, grid_vars);
+
             //compute nodal velocity from particle momentum and mass
             EL_assembler.compute_nodal_velocity(ptcls, grid_vars, bc_info);
 
@@ -503,35 +513,130 @@ int main(int argc, char** argv) {
 
             EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);
 
-            // phase field solve still to be implemented
-            
-            if (!settings.is_phase_field) {
+            // deformation gradient from the same grid velocity v^n: F^{n+1} = (I + dt*L) F^n
+            ParticleDefGradState F_state(ptcls.num_particles);
+            EL_assembler.compute_deformation_gradient(ptcls, grid_vars, particle_Bmatrices, settings.dt, F_state);
+
+            // volume V = det F * V0, updated here (before stress and internal force), so that
+            // f_int uses the volume of the current configuration. The old volume is kept to
+            // restore it for particles frozen later in the step.
+            const std::vector<double> V_p_old = ptcls.dprops.at("V_p");
+            if (settings.update_particle_volume) {
+                auto& V_p = ptcls.dprops.at("V_p");
+                const auto& V0_p = ptcls.dprops.at("V0_p");
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                    const double detF = F_state.Fxx[ip] * F_state.Fyy[ip] - F_state.Fxy[ip] * F_state.Fyx[ip];
+                    V_p[ip] = detF * V0_p[ip];
+                }
+            }
+
+            // phase field from the committed history H^n (order A): K_ph was assembled
+            // before the branch with the committed H_p, so here we only solve and map
+            if (settings.is_phase_field) {
+                // Solve linear system K_ph * c = f_ph
+                const auto t_pf_solve_start = clock::now();
+                c = linear_solver.solve(K_ph, K_ph, F_ph,"Phase Field Problem", current_step, settings.output_dir);
+                add_timing("phasefield_linear_solve", t_pf_solve_start);
+
+                std::cout << "    Phase field solution: min(c) = " << c.minCoeff() << ", max(c) = " << c.maxCoeff() << "\n";
+
+                PF_assembler.map_dof_vec_to_gridvar(c, grid_vars, "ph_field_g", PF_dof_map);
+
+                // Map phase field from grid to particles (g2p accumulates, so reset first)
+                ptcls.dprops.at("ph_field_p").assign(ptcls.num_particles, 0.0);
+                ptcls.g2p(grid_vars, {"ph_field_g"}, {"ph_field_p"});
+            } else {
+                // Set phase field to 1.0 for all particles (no damage)
                 ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
+
             EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
             EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
 
-            // DEBUG: min / median / max of strain and stress, to check the USF strain update
-            {
-                auto print_stats = [](const std::string& name, std::vector<double> v) {
-                    const auto [mn, mx] = std::minmax_element(v.begin(), v.end());
-                    const double vmin = *mn, vmax = *mx;
-                    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-                    std::cout << "  DEBUG " << name << ": min=" << std::scientific << std::setprecision(4)
-                              << vmin << "  median=" << v[v.size() / 2] << "  max=" << vmax
-                              << std::defaultfloat << "\n";
-                };
-                print_stats("eps_xx", strain_state.exx);
-                print_stats("eps_yy", strain_state.eyy);
-                print_stats("gam_xy", strain_state.gxy);
-                print_stats("sig_xx", stress_state.sxx);
-                print_stats("sig_yy", stress_state.syy);
-                print_stats("sig_xy", stress_state.sxy);
-            }
-            // END DEBUG
+            ParticleHistoryState history_state(ptcls.num_particles);
+            EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
 
-            std::cerr << "  ERROR: Explicit dynamic (USF) is not implemented yet. Aborting.\n";
-            return 1;
+            // compute internal forces from particle stresses
+            EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+            
+            //update momentum on the grid
+            EL_assembler.update_nodal_momentum(grid_vars, settings.dt);
+
+            // get nodal velocity from updated momentum and mass
+            auto const vx_g_old = grid_vars.at("vx_g");
+            auto const vy_g_old = grid_vars.at("vy_g");
+            EL_assembler.compute_nodal_velocity(ptcls, grid_vars, bc_info);
+
+            // nodal displacement update
+            Dux.assign(num_nodes, 0.0);
+            Duy.assign(num_nodes, 0.0);
+            for (idx_t i=0; i<num_nodes;++i){
+                Dux[i] = settings.dt * vx_g[i];
+                Duy[i] = settings.dt * vy_g[i];
+            }
+
+            ptcls.dprops["Dux_p"].assign(ptcls.num_particles, 0.0);
+            ptcls.dprops["Duy_p"].assign(ptcls.num_particles, 0.0);
+            ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"Dux_p", "Duy_p"});
+
+            // Freeze particles the stepper would push outside the grid
+            flag_particles_leaving_grid(ptcls, particle_out_of_grid, current_step);
+
+            //FLIP + PIC update of particle velocity
+            EL_assembler.update_particle_velocity(ptcls, grid_vars, vx_g_old, vy_g_old, settings.flip_weight);
+
+            // Frozen particles do not move, so they get zero velocity: keeping v^n would push
+            // them against the grid edge again (and re-inject their momentum) at every step
+            {
+                auto& vx_p = ptcls.dprops.at("vx_p");
+                auto& vy_p = ptcls.dprops.at("vy_p");
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                    if (particle_out_of_grid[ip]) {
+                        vx_p[ip] = 0.0;
+                        vy_p[ip] = 0.0;
+                    }
+                }
+            }
+
+            // committing to dprops the new strain, stress, history and deformation gradient
+            // (velocity and volume are already updated in place). Frozen particles keep the state
+            // committed at the previous step, so their volume is restored.
+            {
+                auto& V_p        = ptcls.dprops.at("V_p");
+                auto& Fxx_p      = ptcls.dprops.at("F_xx_p");
+                auto& Fxy_p      = ptcls.dprops.at("F_xy_p");
+                auto& Fyx_p      = ptcls.dprops.at("F_yx_p");
+                auto& Fyy_p      = ptcls.dprops.at("F_yy_p");
+                auto& eps_xx_p   = ptcls.dprops.at("eps_xx_p");
+                auto& eps_yy_p   = ptcls.dprops.at("eps_yy_p");
+                auto& gamma_xy_p = ptcls.dprops.at("gamma_xy_p");
+                auto& sigma_xx_p = ptcls.dprops.at("sigma_xx_p");
+                auto& sigma_yy_p = ptcls.dprops.at("sigma_yy_p");
+                auto& sigma_xy_p = ptcls.dprops.at("sigma_xy_p");
+                auto& H_p        = ptcls.dprops.at("H_p");
+
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                    if (particle_out_of_grid[ip]) {
+                        V_p[ip] = V_p_old[ip];
+                        continue;
+                    }
+
+                    Fxx_p[ip] = F_state.Fxx[ip];
+                    Fxy_p[ip] = F_state.Fxy[ip];
+                    Fyx_p[ip] = F_state.Fyx[ip];
+                    Fyy_p[ip] = F_state.Fyy[ip];
+
+                    eps_xx_p[ip]   = strain_state.exx[ip];
+                    eps_yy_p[ip]   = strain_state.eyy[ip];
+                    gamma_xy_p[ip] = strain_state.gxy[ip];
+
+                    sigma_xx_p[ip] = stress_state.sxx[ip];
+                    sigma_yy_p[ip] = stress_state.syy[ip];
+                    sigma_xy_p[ip] = stress_state.sxy[ip];
+
+                    H_p[ip] = history_state.h[ip];
+                }
+            }
         }
         add_timing("external_loop_total", t_ext_loop_start);
 

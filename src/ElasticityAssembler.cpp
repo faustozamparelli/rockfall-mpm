@@ -135,7 +135,7 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
     const auto& t_x_p = p.dprops.at("t_x_p");
     const auto& t_y_p = p.dprops.at("t_y_p");
     const auto& V_p = p.dprops.at("V_p");
-    const auto& rho_p = p.dprops.at("rho_p");
+    const auto& M_p = p.dprops.at("M_p");
     auto& f_ext_x_p = p.dprops["f_ext_x_p"];
     auto& f_ext_y_p = p.dprops["f_ext_y_p"];
 
@@ -149,16 +149,16 @@ Eigen::VectorXd ElasticityAssembler::assemble_global_force_vector(
         double t_x = t_x_p[ip];  // Traction force x-component
         double t_y = t_y_p[ip];  // Traction force y-component
 
-        // Get particle volume and density
+        // Get particle volume and mass
         double Vp = V_p[ip];
-        double rho = rho_p[ip];
+        double Mp = M_p[ip];
 
         // Compute total external forces: body forces (specific force, e.g. gravitational
-        // acceleration, times mass rho*V; rho == 1 reduces to the old volume-only behavior) +
-        // traction forces (surface force times volume, the particle's stand-in for the
-        // boundary patch it represents)
-        double f_ext_x = b_x * rho * Vp + t_x * Vp;
-        double f_ext_y = b_y * rho * Vp + t_y * Vp;
+        // acceleration, times the particle mass M_p, which is constant: using rho*V instead would
+        // change the weight whenever the volume is updated) + traction forces (surface force
+        // times volume, the particle's stand-in for the boundary patch it represents)
+        double f_ext_x = b_x * Mp + t_x * Vp;
+        double f_ext_y = b_y * Mp + t_y * Vp;
         
         // Store external forces in particle properties
         f_ext_x_p[ip] = f_ext_x;
@@ -196,6 +196,24 @@ void ElasticityAssembler::compute_nodal_momentum(
 
     p.p2g(grid_vars, {"mom_x_p"}, {"mom_x_g"});
     p.p2g(grid_vars, {"mom_y_p"}, {"mom_y_g"});
+}
+
+//updates node momentum from forces
+void ElasticityAssembler::update_nodal_momentum(
+    std::map<std::string, std::vector<double>>& grid_vars,
+    double dt) {
+        auto& mom_x_g = grid_vars.at("mom_x_g");
+        auto& mom_y_g = grid_vars.at("mom_y_g");
+        const auto& f_ext_x_g = grid_vars.at("f_ext_x_g");
+        const auto& f_ext_y_g = grid_vars.at("f_ext_y_g");
+        const auto& f_int_x_g = grid_vars.at("f_int_x_g");
+        const auto& f_int_y_g = grid_vars.at("f_int_y_g");
+
+        idx_t num_nodes = mom_x_g.size();
+        for (idx_t i = 0; i < num_nodes; ++i) {
+            mom_x_g[i] += (f_ext_x_g[i] - f_int_x_g[i]) * dt;
+            mom_y_g[i] += (f_ext_y_g[i] - f_int_y_g[i]) * dt;
+        }
 }
 
 // Function to compute nodal velocity from nodal momentum and mass
@@ -238,6 +256,100 @@ void ElasticityAssembler::compute_nodal_velocity(
         }
     }
 
+}
+
+// Function to compute the updated deformation gradient F^{n+1} = (I + dt * L) * F^n
+// (Algorithm 3, lines 10-11). The velocity gradient L_ij = dv_i/dx_j is built from the grid
+// velocity in vx_g / vy_g, using the shape function gradients stored in the B-matrices
+// (B(0,0) = dN/dx, B(1,1) = dN/dy).
+void ElasticityAssembler::compute_deformation_gradient(
+    particles_t& p,
+    const std::map<std::string, std::vector<double>>& grid_vars,
+    const particle_Bmatrices& particle_Bmatrices,
+    double dt,
+    ParticleDefGradState& F_state) {
+
+    const auto& vx_g = grid_vars.at("vx_g");
+    const auto& vy_g = grid_vars.at("vy_g");
+    const auto& Fxx_p = p.dprops.at("F_xx_p");
+    const auto& Fxy_p = p.dprops.at("F_xy_p");
+    const auto& Fyx_p = p.dprops.at("F_yx_p");
+    const auto& Fyy_p = p.dprops.at("F_yy_p");
+
+    F_state = ParticleDefGradState(p.num_particles);
+
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        // velocity gradient L at the particle
+        double Lxx = 0.0, Lxy = 0.0, Lyx = 0.0, Lyy = 0.0;
+        for (int inode = 0; inode < 4; ++inode) {
+            const idx_t node = particle_Bmatrices[ip][inode].node;
+            const double dNdx = particle_Bmatrices[ip][inode].matrix(0,0);
+            const double dNdy = particle_Bmatrices[ip][inode].matrix(1,1);
+            Lxx += vx_g[node] * dNdx;
+            Lxy += vx_g[node] * dNdy;
+            Lyx += vy_g[node] * dNdx;
+            Lyy += vy_g[node] * dNdy;
+        }
+
+        // A = I + dt * L, then F^{n+1} = A * F^n
+        const double a11 = 1.0 + dt * Lxx, a12 = dt * Lxy;
+        const double a21 = dt * Lyx,       a22 = 1.0 + dt * Lyy;
+
+        F_state.Fxx[ip] = a11 * Fxx_p[ip] + a12 * Fyx_p[ip];
+        F_state.Fxy[ip] = a11 * Fxy_p[ip] + a12 * Fyy_p[ip];
+        F_state.Fyx[ip] = a21 * Fxx_p[ip] + a22 * Fyx_p[ip];
+        F_state.Fyy[ip] = a21 * Fxy_p[ip] + a22 * Fyy_p[ip];
+    }
+}
+
+// Function to update particle velocities from the grid with a PIC/FLIP blend:
+//   v_p^{n+1} = (1 - FLIP_weight) * v_PIC + FLIP_weight * v_FLIP
+//   v_PIC  = sum_I N_I * v_I^{n+1}                      (grid velocity interpolated)
+//   v_FLIP = v_p^n + sum_I N_I * (v_I^{n+1} - v_I^n)    (particle velocity + grid increment)
+// FLIP_weight = 1 -> pure FLIP, 0 -> pure PIC. vx_g/vy_g in grid_vars must already hold v^{n+1};
+// vx_g_old/vy_g_old are the grid velocities v^n saved before the momentum update.
+void ElasticityAssembler::update_particle_velocity(
+    particles_t& p,
+    std::map<std::string, std::vector<double>>& grid_vars,
+    const std::vector<double>& vx_g_old,
+    const std::vector<double>& vy_g_old,
+    double FLIP_weight) {
+
+    const auto& vx_g = grid_vars.at("vx_g");
+    const auto& vy_g = grid_vars.at("vy_g");
+    auto& vx_p = p.dprops.at("vx_p");
+    auto& vy_p = p.dprops.at("vy_p");
+
+    idx_t num_nodes = vx_g.size();
+
+    // grid velocity increment v^{n+1} - v^n
+    std::vector<double> delta_vx_g(num_nodes);
+    std::vector<double> delta_vy_g(num_nodes);
+
+    for (idx_t i = 0; i < num_nodes; ++i) {
+        delta_vx_g[i] = vx_g[i] - vx_g_old[i];
+        delta_vy_g[i] = vy_g[i] - vy_g_old[i];
+    }
+
+    grid_vars["delta_vx_g"] = delta_vx_g;
+    grid_vars["delta_vy_g"] = delta_vy_g;
+
+    // FLIP: g2p accumulates (+=), so interpolating the increment onto vx_p, which still
+    // holds v_p^n, gives v_p^n + sum N*dv. Keep a copy, since vx_p is reused for PIC below.
+    p.g2p(grid_vars, {"delta_vx_g", "delta_vy_g"}, {"vx_p", "vy_p"});
+    const auto vx_p_flip = p.dprops.at("vx_p");
+    const auto vy_p_flip = p.dprops.at("vy_p");
+
+    // PIC: reset vx_p and interpolate the new grid velocity v^{n+1}
+    vx_p.assign(p.num_particles, 0.0);
+    vy_p.assign(p.num_particles, 0.0);
+    p.g2p(grid_vars, {"vx_g", "vy_g"}, {"vx_p", "vy_p"});
+
+    // convex combination; vx_p holds the PIC value, overwritten particle by particle
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        vx_p[ip] = (1.0 - FLIP_weight) * vx_p[ip] + FLIP_weight * vx_p_flip[ip];
+        vy_p[ip] = (1.0 - FLIP_weight) * vy_p[ip] + FLIP_weight * vy_p_flip[ip];
+    }    
 }
 
 // Function to compute constitutive matrices for all particles
@@ -1035,6 +1147,7 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
     
     return f_int;
 }
+
 
 
 //Assemble penalty terms for Dirichlet conditions

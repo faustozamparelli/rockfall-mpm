@@ -60,6 +60,9 @@ struct RunConfig {
     // false = stationary (quasi-static), true = transient (dynamic)
     bool is_transient{};
     double dt{};   // time step size, only used if is_transient = true
+    // Weight of FLIP in the PIC/FLIP blend of the particle velocity update, in [0, 1]:
+    // 1 = pure FLIP, 0 = pure PIC (typical 0.95-0.99). Only used if is_transient = true.
+    double flip_weight{};
 
     // "x" or "y" in the config. Selects which component the load-path diagnostic reports; it
     // does not affect the solve. Differs between the two Kakouris cases.
@@ -134,7 +137,7 @@ struct RunConfig {
 inline const std::vector<std::string>& required_config_keys() {
     static const std::vector<std::string> keys = {
         "is_phase_field", "is_elasticity", "is_plane_stress", "enable_boundary_tracking",
-        "is_transient", "dt",
+        "is_transient", "dt", "flip_weight",
         "load_direction", "particle_export_format", "particle_fields_to_export",
         "grid_fields_to_export", "data_file", "isMPM", "n_time_it", "n_ext_it", "n_int_it",
         "export_every_steps", "export_window_every", "export_every_step_tstart",
@@ -167,6 +170,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("enable_boundary_tracking").get_to(s.enable_boundary_tracking);
     j.at("is_transient").get_to(s.is_transient);
     j.at("dt").get_to(s.dt);
+    j.at("flip_weight").get_to(s.flip_weight);
     {
         // Older configs wrote this as a bool, so name the mapping in the error rather than
         // letting nlohmann report a bare type mismatch.
@@ -207,6 +211,9 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
 
     if (s.is_transient && s.dt <= 0.0) {
         throw std::runtime_error("dt must be positive when is_transient = true");
+    }
+    if (s.is_transient && (s.flip_weight < 0.0 || s.flip_weight > 1.0)) {
+        throw std::runtime_error("flip_weight must be in [0, 1] when is_transient = true");
     }
 }
 
@@ -468,6 +475,11 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
     std::cout << "Time step size                        : ";
     if (settings.is_transient)
         std::cout << std::scientific << settings.dt << std::defaultfloat << "\n";
+    else
+        std::cout << "N/A\n";
+    std::cout << "FLIP weight (1 = FLIP, 0 = PIC)       : ";
+    if (settings.is_transient)
+        std::cout << settings.flip_weight << "\n";
     else
         std::cout << "N/A\n";
 

@@ -51,6 +51,21 @@ struct ParticleStressState {
                     sxy(num_particles, 0.0) {}
 };
 
+// Deformation gradient F per particle (2D, full non-symmetric tensor)
+struct ParticleDefGradState {
+        std::vector<double> Fxx;
+        std::vector<double> Fxy;
+        std::vector<double> Fyx;
+        std::vector<double> Fyy;
+
+        ParticleDefGradState() = default;
+        explicit ParticleDefGradState(idx_t num_particles)
+                : Fxx(num_particles, 1.0),
+                    Fxy(num_particles, 0.0),
+                    Fyx(num_particles, 0.0),
+                    Fyy(num_particles, 1.0) {}
+};
+
 struct ParticleHistoryState {
         std::vector<double> h;
 
@@ -126,10 +141,35 @@ public:
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars);
 
+    // updates nodal momentum from external and internal forces
+    void update_nodal_momentum(
+        std::map<std::string, std::vector<double>>& grid_vars,
+        double dt);
+
     void compute_nodal_velocity(
         particles_t& p,
         std::map<std::string, std::vector<double>>& grid_vars,
         const std::map<std::string, std::vector<int>>& bc_info);
+
+    // Computes the updated deformation gradient F^{n+1} = (I + dt * L) * F^n for all particles,
+    // with the velocity gradient L_ij = dv_i/dx_j = sum_I v_I,i * dN_I/dx_j from the grid velocity
+    // currently in vx_g / vy_g. F^n is read from dprops (F_xx_p, F_xy_p, F_yx_p, F_yy_p).
+    void compute_deformation_gradient(
+        particles_t& p,
+        const std::map<std::string, std::vector<double>>& grid_vars,
+        const particle_Bmatrices& particle_Bmatrices,
+        double dt,
+        ParticleDefGradState& F_state);
+
+    // Updates particle velocities (vx_p, vy_p) from the grid with a PIC/FLIP blend:
+    // v_p = (1 - FLIP_weight) * v_PIC + FLIP_weight * v_FLIP (1 = pure FLIP, 0 = pure PIC).
+    // vx_g/vy_g must hold v^{n+1}; vx_g_old/vy_g_old are the grid velocities v^n.
+    void update_particle_velocity(
+        particles_t& p,
+        std::map<std::string, std::vector<double>>& grid_vars,
+        const std::vector<double>& vx_g_old,
+        const std::vector<double>& vy_g_old,
+        double FLIP_weight);
 
     // Computes constitutive matrices for all particles
     void compute_constitutive_matrices(particles_t& p,

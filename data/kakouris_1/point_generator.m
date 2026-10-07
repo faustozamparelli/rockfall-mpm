@@ -41,7 +41,7 @@ NOTCH = struct('type',1,'enabled',true, ...
     'B', 1e3);
 %type=0 notch obtained by removing particles
 %type=1 notch induced by initial history field:
-%       H_0(x) = B*Gc/(4*l0)*(1 - 2*d(x)/l0)  if d(x) <= l0/2, else 0
+%       H_0(x) = B*Gc/(4*l0)*(1 - d(x)/l0)  if d(x) <= l0, else 0
 %       with d(x) the distance from the segment (x_start,y_loc)-(x_end,y_loc).
 %       Gc/(4*l0) is the H that yields c = 1/2, so B >> 1 gives c_min ~ 1/(1+B).
 
@@ -101,7 +101,10 @@ mat_points = [X(:), Y(:)];
 
 % 4) Weights: |J| = hx*hy/4 (constant for rectangles)
 jacobian = hx * hy / 4;
-gauss_weights = repmat(jacobian * wref, nCells, 1);
+% Same layout as X, Y (nCells-by-nq): column q holds weight of Gauss point q,
+% so W(:) is ordered like X(:) (cell index fastest)
+W = repmat(jacobian * wref.', nCells, 1);
+gauss_weights = W(:);
 
 % 5) Optional notch: remove particles in cells that have a vertex on
 % y = NOTCH.y_location, from the left boundary up to specimen center.
