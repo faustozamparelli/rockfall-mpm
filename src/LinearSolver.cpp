@@ -1,8 +1,10 @@
 #include "LinearSolver.h"
 #include "utils.h"
 #include <Eigen/UmfPackSupport>
+#include <Eigen/CholmodSupport>
 #include <iomanip>  // For std::setprecision, std::scientific
 #include <fstream>  // For file operations
+#include <sstream>
 #include <chrono>
 #include <cctype>
 #include <filesystem>
@@ -26,6 +28,50 @@ void LinearSolver::set_strategy(Strategy strategy) {
     strategy_ = strategy;
 }
 
+bool LinearSolver::try_cholesky(const Eigen::SparseMatrix<double>& K,
+                                const Eigen::VectorXd& f,
+                                Eigen::VectorXd& x,
+                                std::string& reason) {
+    const double K_norm = K.norm();
+
+    // CHOLMOD reads only one triangle, so an asymmetric K would be solved silently wrong
+    const Eigen::SparseMatrix<double> Kt = K.transpose();
+    const double asym = (K - Kt).norm();
+    if (asym > 1e-12 * K_norm) {
+        std::ostringstream msg;
+        msg << "not symmetric (|K-K^T|/|K| = " << std::scientific << std::setprecision(3)
+            << asym / K_norm << ")";
+        reason = msg.str();
+        return false;
+    }
+
+    Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> llt;
+    llt.compute(K);
+    if (llt.info() != Eigen::Success) {
+        reason = "factorization failed (not positive definite)";
+        return false;
+    }
+
+    Eigen::VectorXd sol = llt.solve(f);
+    if (llt.info() != Eigen::Success || !sol.allFinite()) {
+        reason = "solve failed or non-finite solution";
+        return false;
+    }
+
+    // Normwise backward error: independent of the scaling of K and f
+    const double backward_err = (K * sol - f).norm() / (K_norm * sol.norm() + f.norm() + 1e-300);
+    if (backward_err > 1e-10) {
+        std::ostringstream msg;
+        msg << "backward error too large (" << std::scientific << std::setprecision(3)
+            << backward_err << ")";
+        reason = msg.str();
+        return false;
+    }
+
+    x = std::move(sol);
+    return true;
+}
+
 Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     const Eigen::SparseMatrix<double>& Kpenalty,
     const Eigen::VectorXd& f,
@@ -45,6 +91,27 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     const auto t0 = clock::now();
 
     Eigen::VectorXd solution;
+
+    auto skipped = cholesky_skipped_at_step_.find(prob_name);
+    const bool skip_cholesky = (skipped != cholesky_skipped_at_step_.end() && skipped->second == time_step);
+    if (!skip_cholesky) {
+        std::string reason;
+        if (try_cholesky(K_local, f, solution, reason)) {
+            const auto t_chol = clock::now();
+            std::cout << "      " << prob_name << " linear system solved successfully"
+                      << " | solver=CholmodSupernodalLLT"
+                      << " | n=" << K_local.rows()
+                      << " | nnz=" << K_local.nonZeros()
+                      << " | total=" << std::fixed << std::setprecision(3) << sec(t_chol - t0).count() << " s"
+                      << std::endl;
+            return solution;
+        }
+        cholesky_skipped_at_step_[prob_name] = time_step;
+        std::cerr << "    WARNING: " << prob_name << " Cholesky not applicable: " << reason
+                  << "; falling back to LU for the rest of step " << time_step << std::endl;
+    }
+
+    const auto t0_lu = clock::now();
     umfpack_solver.compute(K_local);
     const bool factor_ok = (umfpack_solver.info() == Eigen::Success);
     if (factor_ok) {
@@ -76,8 +143,8 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
         std::cerr << "    ERROR: " << prob_name << " solve failed!" << std::endl;
         return Eigen::VectorXd::Zero(f.size());
     }
-    
-    const auto t_factor_ms = sec(t1 - t0).count();
+
+    const auto t_factor_ms = sec(t1 - t0_lu).count();
     const auto t_solve_ms = sec(t2 - t1).count();
     const auto t_total_ms = sec(t2 - t0).count();
 
@@ -88,6 +155,7 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
               << " | factor=" << std::fixed << std::setprecision(3) << t_factor_ms << " s"
               << " | solve=" << t_solve_ms << " s"
               << " | total=" << t_total_ms << " s"
+              << (skip_cholesky ? "" : " (incl. failed Cholesky attempt)")
               << std::endl;
 
     /*const std::string safe_name = sanitize_prob_name(prob_name);

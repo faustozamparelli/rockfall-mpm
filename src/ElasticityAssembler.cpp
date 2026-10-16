@@ -825,7 +825,7 @@ std::pair<idx_t, int> ElasticityAssembler::dof_to_grid_mapping(
 }
 
 // Function to assemble global stiffness matrix
-Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matrix(
+std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_global_stiffness_matrix(
     particles_t& p,
     const particle_Bmatrices& particle_Bmatrices,
     const std::vector<Eigen::Matrix3d>& D_matrices,
@@ -839,9 +839,13 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 
     std::vector<Eigen::Triplet<double>> mat_triplets;
     mat_triplets.reserve(p.num_particles * 64);
+    std::vector<Eigen::Triplet<double>> fc_triplets;
 
     auto add_coeff = [&](idx_t row, idx_t col, double value) {
         mat_triplets.emplace_back(row, col, value);
+    };
+    auto add_fc_coeff = [&](idx_t row, idx_t col, double value) {
+        fc_triplets.emplace_back(row, col, value);
     };
 
     // Step 3: Add stiffness contributions for active nodes only
@@ -932,7 +936,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                     } else if (x_jdof < 0) {
                         // K_fc: active row, Dirichlet column
                         idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y - x_jdof - 1;
-                        add_coeff(x_row, dir_col, K_ij_xx);
+                        add_fc_coeff(x_row, dir_col, K_ij_xx);
                     }
 
                     const double K_ij_xy = (bix0*d_bjy0 + bix1*d_bjy1 + bix2*d_bjy2) * volume_p;
@@ -940,7 +944,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                         add_coeff(x_row, dof_map.ndofs.x + y_jdof - 1, K_ij_xy);
                     } else if (y_jdof < 0) {
                         idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - y_jdof - 1;
-                        add_coeff(x_row, dir_col, K_ij_xy);
+                        add_fc_coeff(x_row, dir_col, K_ij_xy);
                     }
                 }
 
@@ -950,7 +954,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                         add_coeff(y_row, x_jdof - 1, K_ij_yx);
                     } else if (x_jdof < 0) {
                         idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y - x_jdof - 1;
-                        add_coeff(y_row, dir_col, K_ij_yx);
+                        add_fc_coeff(y_row, dir_col, K_ij_yx);
                     }
 
                     const double K_ij_yy = (biy0*d_bjy0 + biy1*d_bjy1 + biy2*d_bjy2) * volume_p;
@@ -958,7 +962,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
                         add_coeff(y_row, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
                     } else if (y_jdof < 0) {
                         idx_t dir_col = dof_map.ndofs.x + dof_map.ndofs.y + dof_map.ndir.x - y_jdof - 1;
-                        add_coeff(y_row, dir_col, K_ij_yy);
+                        add_fc_coeff(y_row, dir_col, K_ij_yy);
                     }
                 }
             }
@@ -983,17 +987,20 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
 }
     const auto t_dirichlet_end = clock::now();
 
-    // Tikhonov regularization: add diag_reg to every diagonal entry so that
+    // Tikhonov regularization: add diag_reg to every free diagonal entry so that
     // under-supported MPM nodes (near-zero natural stiffness) do not produce
     // ill-conditioned rows.  setFromTriplets sums duplicates, so these entries
     // accumulate on top of whatever material stiffness is already present.
-    for (idx_t i = 0; i < static_cast<idx_t>(dof_map.total_size); ++i)
+    // Dirichlet rows are left as identity.
+    for (idx_t i = 0; i < static_cast<idx_t>(dof_map.ndofs.x + dof_map.ndofs.y); ++i)
         add_coeff(i, i, diag_reg);
 
-    // Create sparse matrix
+    // Create sparse matrices
     Eigen::SparseMatrix<double> K_global(dof_map.total_size, dof_map.total_size);
+    Eigen::SparseMatrix<double> K_fc(dof_map.total_size, dof_map.total_size);
     const auto t_sparse_build_start = clock::now();
     K_global.setFromTriplets(mat_triplets.begin(), mat_triplets.end());
+    K_fc.setFromTriplets(fc_triplets.begin(), fc_triplets.end());
     const auto t_sparse_build_end = clock::now();
 
     const auto t_total_end = clock::now();
@@ -1009,7 +1016,7 @@ Eigen::SparseMatrix<double> ElasticityAssembler::assemble_global_stiffness_matri
               << " | triplets: " << mat_triplets.size()
               << std::endl;
 
-    return K_global;
+    return {K_global, K_fc};
 }
 
 // Function to compute stress from strain state and return particle stress state
@@ -1151,7 +1158,7 @@ Eigen::VectorXd ElasticityAssembler::compute_internal_forces(
 
 
 //Assemble penalty terms for Dirichlet conditions
-std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
+ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
     particles_t& p,
     Eigen::VectorXd& displacement,
     const ElasticityDOFMapping& dof_map,
@@ -1163,22 +1170,31 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
 
 
 //Assemble penalty terms for Dirichlet conditions
-std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> ElasticityAssembler::assemble_penalty_terms(
+ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
     particles_t& p,
     Eigen::VectorXd& displacement,
     const ElasticityDOFMapping& dof_map,
     const std::vector<std::array<double, 2>>& boundary_normals_per_particle,
     int current_step) {
 
-    // Global penalty contributions in DOF ordering:
+    // Global penalty contributions in DOF ordering (free rows only):
     // - f_ext_penalty = Bp^T * bc
     // - f_int_penalty = Bp^T * Bp * u
-    // - K_penalty     = Bp^T * Bp
+    // - K_penalty     = Bp^T * Bp, free columns
+    // - K_penalty_fc  = Bp^T * Bp, Dirichlet columns
     Eigen::VectorXd f_ext_penalty = Eigen::VectorXd::Zero(dof_map.total_size);
     Eigen::VectorXd f_int_penalty = Eigen::VectorXd::Zero(dof_map.total_size);
     std::vector<Eigen::Triplet<double>> penalty_triplets;
     penalty_triplets.reserve(p.num_particles * 32);
-    
+    std::vector<Eigen::Triplet<double>> penalty_fc_triplets;
+
+    const idx_t n_free = dof_map.ndofs.x + dof_map.ndofs.y;
+    auto add_penalty_coeff = [&](idx_t row, idx_t col, double val) {
+        if (row >= n_free) return;
+        if (col >= n_free) penalty_fc_triplets.emplace_back(row, col, val);
+        else               penalty_triplets.emplace_back(row, col, val);
+    };
+
 
     // Get weak BC information from particle properties
     const auto& isweak_bc_x = p.iprops.at("weak_bc_x");
@@ -1289,12 +1305,13 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                 }
 
                 for (size_t i = 0; i < vals_x.size(); ++i) {
+                    if (dof_ids_x[i] >= n_free) continue;
                     f_ext_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * bc_x_val_p;
                     f_int_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * dot_u_x;
                     for (size_t j = 0; j < vals_x.size(); ++j) {
                         double val = penalty_x * vals_x[i] * vals_x[j];
                         if (std::abs(val) > 1e-15) {
-                            penalty_triplets.emplace_back(dof_ids_x[i], dof_ids_x[j], val);
+                            add_penalty_coeff(dof_ids_x[i], dof_ids_x[j], val);
                         }
                     }
                 }
@@ -1308,21 +1325,24 @@ std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> Elasti
                 }
 
                 for (size_t i = 0; i < vals_y.size(); ++i) {
+                    if (dof_ids_y[i] >= n_free) continue;
                     f_ext_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * bc_y_val_p;
                     f_int_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * dot_u_y;
                     for (size_t j = 0; j < vals_y.size(); ++j) {
                         double val = penalty_y * vals_y[i] * vals_y[j];
                         if (std::abs(val) > 1e-15) {
-                            penalty_triplets.emplace_back(dof_ids_y[i], dof_ids_y[j], val);
+                            add_penalty_coeff(dof_ids_y[i], dof_ids_y[j], val);
                         }
                     }
                 }
             }
         }
-    
+
 
     Eigen::SparseMatrix<double> K_penalty(dof_map.total_size, dof_map.total_size);
     K_penalty.setFromTriplets(penalty_triplets.begin(), penalty_triplets.end());
+    Eigen::SparseMatrix<double> K_penalty_fc(dof_map.total_size, dof_map.total_size);
+    K_penalty_fc.setFromTriplets(penalty_fc_triplets.begin(), penalty_fc_triplets.end());
 
-    return std::make_tuple(f_ext_penalty, f_int_penalty, K_penalty);
+    return std::make_tuple(f_ext_penalty, f_int_penalty, K_penalty, K_penalty_fc);
 }

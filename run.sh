@@ -11,17 +11,20 @@ cd "${SCRIPT_DIR}"
 CONFIG_FILE="${TWINFALL_CONFIG:-}"
 
 list_cases() {
-    for cfg in "${SCRIPT_DIR}"/data/*/config.json; do
-        [[ -f "${cfg}" ]] || continue
-        cfg="${cfg%/config.json}"
-        echo "    ${cfg##*/}"
+    for dir in "${SCRIPT_DIR}"/data/*/; do
+        dir="${dir%/}"
+        local modes=""
+        [[ -f "${dir}/config_static.json" ]]    && modes+=" --static"
+        [[ -f "${dir}/config_transient.json" ]] && modes+=" --transient"
+        [[ -f "${dir}/config.json" || -n "${modes}" ]] || continue
+        echo "    ${dir##*/}${modes:+   (${modes# })}"
     done
 }
 
 print_usage() {
         cat <<EOF
 Usage:
-  ./run.sh CASE [N_STEPS] [START_STEP]
+  ./run.sh CASE [--static|--transient] [N_STEPS] [START_STEP]
     ./run.sh CASE [N_STEPS] [START_STEP] [EXPORT_EVERY]
   ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE]
     ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE] [EXPORT_EVERY]
@@ -29,6 +32,8 @@ Usage:
 Arguments:
     CASE        Test case to run: a directory name under data/ holding a config.json.
                 May also be a direct path to a config file.
+    --static    Use data/CASE/config_static.json instead of config.json
+    --transient Use data/CASE/config_transient.json instead of config.json
     N_STEPS     Number of steps to run in this execution (default: from the case config)
     START_STEP  Starting global step index for output naming/restart (default: from the case config)
         EXPORT_EVERY  Export visualization every N steps (default: from the case config)
@@ -44,6 +49,8 @@ $(list_cases)
 Examples:
     ./run.sh kakouris_1
     ./run.sh kakouris_1 10 0
+    ./run.sh Torrioni --static
+    ./run.sh Torrioni --transient
     ./run.sh Test00_square_gravity_and_compression 100 100
 EOF
 }
@@ -53,9 +60,38 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         exit 0
 fi
 
+# --static / --transient may appear anywhere; take them out so the positional
+# arguments below keep their meaning
+MODE=""
+POSITIONAL=()
+for arg in "$@"; do
+    case "${arg}" in
+        --static|--transient)
+            if [[ -n "${MODE}" && "${MODE}" != "${arg#--}" ]]; then
+                echo "Error: --static and --transient are mutually exclusive."
+                exit 1
+            fi
+            MODE="${arg#--}"
+            ;;
+        *) POSITIONAL+=("${arg}") ;;
+    esac
+done
+set -- "${POSITIONAL[@]}"
+
 # The first argument selects the test case, either by name under data/ or as a path to a
 # config file. Consumed here so the positional arguments below keep their existing meaning.
-if [[ -n "${1:-}" ]]; then
+if [[ -n "${MODE}" ]]; then
+    if [[ -z "${1:-}" || ! -d "${SCRIPT_DIR}/data/$1" ]]; then
+        echo "Error: --${MODE} needs a test case name under data/ as first argument."
+        exit 1
+    fi
+    CONFIG_FILE="${SCRIPT_DIR}/data/$1/config_${MODE}.json"
+    if [[ ! -f "${CONFIG_FILE}" ]]; then
+        echo "Error: case '$1' has no config_${MODE}.json."
+        exit 1
+    fi
+    shift
+elif [[ -n "${1:-}" ]]; then
     if [[ -f "${SCRIPT_DIR}/data/$1/config.json" ]]; then
         CONFIG_FILE="${SCRIPT_DIR}/data/$1/config.json"
         shift
@@ -184,6 +220,7 @@ if [[ -n "${DATA_FILE}" && ! -f "${DATA_FILE}" ]]; then
 fi
 
 echo "Building and running TWINFALL..."
+echo "Config: ${CONFIG_FILE}"
 if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
     echo "Input/steps/export cadence: <from the case config>"
 elif [[ -n "${DATA_FILE}" ]]; then
@@ -205,8 +242,10 @@ fi
 
 cd build || exit 1
 
-if [ ! -f "CMakeCache.txt" ]; then
-    echo "Configuring with CMake..."
+# Configure on first use, and again if the cache holds another build type (e.g. a Debug
+# configuration left in this directory), so runs always use the optimized build
+if [ ! -f "CMakeCache.txt" ] || ! grep -q "^CMAKE_BUILD_TYPE:STRING=Release$" CMakeCache.txt; then
+    echo "Configuring with CMake (Release)..."
     
     # Detect compiler
     if command -v g++ &>/dev/null; then

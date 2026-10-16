@@ -1,0 +1,481 @@
+%% MPM Material Point Generator - Torrioni
+% Generates material points and boundary conditions for the Torrioni slope
+%clear; clc;
+
+% MeshToolbox (repo root) and its subfolders, located relative to this script
+addpath(genpath(fullfile(fileparts(mfilename('fullpath')), '..', '..', 'MeshToolbox_2022d')));
+
+%% =============================================================================
+%%                              CONFIGURATION
+%% =============================================================================
+
+script_dir = fileparts(mfilename('fullpath'));
+
+% Boundary polygon from domain.txt: header line "x y", then one vertex per row,
+% ordered along the boundary, last row repeating the first
+P_domain = readmatrix(fullfile(script_dir, 'domain.txt'), 'NumHeaderLines', 1);
+if isequal(P_domain(1,:), P_domain(end,:))
+    P_domain(end,:) = [];
+end
+
+% Optional truncation of the domain to save DOFs, in the same coordinates as domain.txt
+% (before the origin shift). Inf / -Inf = no cut. The cut lines become the new bottom
+% and right edges, so the shift below puts them on grid lines and the strong BCs follow.
+% Keep the bottom cut well below the soft layer (layer bottom ~ -111 at x = -100,
+% ~ -116 at x = -180) and check the stresses under the towers against an uncut run.
+DOMAIN_CUT = struct('y_bottom', -140, 'x_right', Inf);
+
+if isfinite(DOMAIN_CUT.y_bottom) || isfinite(DOMAIN_CUT.x_right)
+    full_area = polyarea(P_domain(:,1), P_domain(:,2));
+    x_lo = min(P_domain(:,1)) - 1;
+    y_hi = max(P_domain(:,2)) + 1;
+    y_lo = max(DOMAIN_CUT.y_bottom, min(P_domain(:,2)) - 1);
+    x_hi = min(DOMAIN_CUT.x_right,  max(P_domain(:,1)) + 1);
+    cut_box = polyshape([x_lo x_hi x_hi x_lo], [y_lo y_lo y_hi y_hi]);
+    clipped = intersect(polyshape(P_domain, 'Simplify', false), cut_box);
+    if clipped.NumRegions ~= 1
+        error('Domain cut leaves %d separate regions; move the cut lines', clipped.NumRegions);
+    end
+    P_domain = clipped.Vertices;
+    fprintf('Domain cut (y_bottom = %g, x_right = %g): area %.0f -> %.0f m^2\n', ...
+        DOMAIN_CUT.y_bottom, DOMAIN_CUT.x_right, full_area, polyarea(P_domain(:,1), P_domain(:,2)));
+end
+
+cell_size = 1/3;
+gauss_points = 2;          % Gauss points in 1D formula
+
+% 'whole_cells' : a cell is seeded with all its Gauss points if its centre is inside the
+%                 domain (staircase boundary, no partly filled cells)
+% 'gauss_points': every Gauss point inside the domain is kept (cells cut by the boundary
+%                 can hold a single particle, whose outer nodes then get screened/pinned)
+SEEDING = 'whole_cells';
+
+% Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
+% right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
+% slightly right of x = 0. The same shift must be applied to the fracture polylines.
+origin = min(P_domain, [], 1);
+width  = max(P_domain(:,1)) - origin(1);
+origin(1) = max(P_domain(:,1)) - ceil(width / cell_size) * cell_size;
+P_domain = P_domain - origin;
+
+RockDomain = region(P_domain(:,1).', P_domain(:,2).');
+
+figure
+RockDomain.draw
+axis equal
+
+% Cell centers covering the domain's bounding box, from the origin
+% up to the first multiple of cell_size beyond the domain
+% (tolerance: the right edge is a multiple of cell_size up to round-off)
+nx_cells = ceil(max(P_domain(:,1)) / cell_size - 1e-9);
+ny_cells = ceil(max(P_domain(:,2)) / cell_size - 1e-9);
+xc = cell_size/2 : cell_size : nx_cells*cell_size - cell_size/2;
+yc = cell_size/2 : cell_size : ny_cells*cell_size - cell_size/2;
+
+
+% Generate material points using Gauss quadrature
+[gauss_1d, weights_1d] = get_gauss_quadrature(gauss_points);
+
+% 1) Reference tensor-product rule (defined once)
+[Xi, Eta] = ndgrid(gauss_1d(:), gauss_1d(:));          % ng-by-ng
+[Wx, Wy]  = ndgrid(weights_1d(:), weights_1d(:));      % ng-by-ng
+
+xi  = Xi(:).';                                          % 1-by-(ng^2)
+eta = Eta(:).';
+wref = (Wx .* Wy);                                      % ng-by-ng
+wref = wref(:);                                         % (ng^2)-by-1
+nq = gauss_points^2;
+
+% 2) All cell centers
+[Xc, Yc] = ndgrid(xc, yc);                              % cells_x-by-cells_y
+
+Xc = Xc(:); Yc = Yc(:);                                 % nCells-by-1
+nCells = numel(Xc);
+
+% 3) Map: x = xc + (hx/2)*xi, y = yc + (hy/2)*eta
+X = Xc + (cell_size/2) * xi;                                   % nCells-by-nq
+Y = Yc + (cell_size/2) * eta;
+
+mat_points = [X(:), Y(:)];
+% 4) Weights: |J| = hx*hy/4 (constant for rectangles)
+jacobian = cell_size * cell_size / 4;
+% Same layout as X, Y (nCells-by-nq): column q holds weight of Gauss point q,
+% so W(:) is ordered like X(:) (cell index fastest)
+W = repmat(jacobian * wref.', nCells, 1);
+gauss_weights = W(:);
+
+% Keep only points inside the boundary; apply the same mask to points and weights
+switch SEEDING
+    case 'whole_cells'
+        in_cell = inpolygon(Xc, Yc, RockDomain.Borders.X, RockDomain.Borders.Y);
+        inside  = repmat(in_cell, 1, nq);       % same layout as X, Y
+        inside  = inside(:);
+    case 'gauss_points'
+        inside = inpolygon(mat_points(:,1), mat_points(:,2), ...
+                           RockDomain.Borders.X, RockDomain.Borders.Y);
+    otherwise
+        error('Unknown SEEDING ''%s'' (use ''whole_cells'' or ''gauss_points'')', SEEDING);
+end
+mat_points    = mat_points(inside, :);
+gauss_weights = gauss_weights(inside);
+
+fprintf('Seeding: %dx%d cells, %d material points inside the domain\n', ...
+    nx_cells, ny_cells, size(mat_points, 1));
+
+figure
+plot(mat_points(:,1), mat_points(:,2), '.', 'MarkerSize', 1);
+axis equal
+
+
+
+% Material properties: Conglomerato di Rialba (kN-m-t units, E in kN/m^2)
+MATERIAL = struct(...
+    'conglomerate', struct('E', 2.94e7, 'nu', 0.27, 'rho', 2.6));   % E = 29.4 GPa; rho in t/m^3 (2600 kg/m^3)
+
+
+% Phase field parameters (for fracture mechanics) G is kN/m
+PHASE_FIELD = struct('length_scale', 1.0, 'degradation', 0, 'energy_release', 0.048);
+
+% Pre-existing fractures induced by an initial history field along polylines:
+%       H_0(x) = B*Gc/(4*l0)*(1 - d(x)/l0)  if d(x) <= l0, else 0
+%       with d(x) the distance from the fracture polyline.
+%       Gc/(4*l0) is the H that yields c = 1/2, so B >> 1 gives c_min ~ 1/(1+B).
+% Each file: header line "x y", then the vertices in order along the fracture,
+% in the same coordinates as domain.txt (the origin shift is applied here).
+CRACK = struct('B', 1e2);
+FRACTURES = struct( ...
+    'file',    {'fracture_torrione1-2.txt', 'fracture_torrione2-3.txt', ...
+                'fracture_torrione3-4.txt', 'fracture_torrione4-5.txt'}, ...
+    'enabled', {true, true, true, true});
+
+% Softer layer: the band between two polylines (top and bottom limit of the layer).
+% Each file: header line "x y", then the vertices in order along the limit, in the
+% same coordinates as domain.txt. The two polylines are joined end to end into a closed
+% polygon, so they should run across the whole layer (ideally reaching or crossing the
+% domain boundary); their direction does not matter.
+% Particles inside the band get the LAYER properties instead of MATERIAL.conglomerate.
+% Argillite San Giovanni Bianco: E = 0.8 GPa, nu = 0.24, rho = 2300 kg/m^3
+LAYER = struct('enabled', true, ...
+    'file_top', 'layer_top.txt', 'file_bottom', 'layer_bottom.txt', ...
+    'E', 8.0e5, ...                                 % kN/m^2 (0.8 GPa)
+    'nu', 0.24, ...
+    'rho', 2.3);                                    % t/m^3
+
+% Strongly imposed boundary conditions (on grid nodes)
+BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true,...
+    'fix_right_x', true, 'fix_right_y', true);
+
+g=-9.81;                                % m/s^2
+
+% The solver computes the body force as rho_p*b_p*V_p, so b_p is an acceleration.
+% In the kN-m system used for E and Gc, mass is in t (= kN*s^2/m): rho in t/m^3
+% and g in m/s^2 give rho*g directly in kN/m^3 (= -25.506), with no conversion.
+
+%% =============================================================================
+%%                           COMPUTATION
+%% =============================================================================
+DOMAIN.max_x=max(RockDomain.Borders.X);
+DOMAIN.min_x=min(RockDomain.Borders.X);
+
+DOMAIN.max_y=max(RockDomain.Borders.Y);
+DOMAIN.min_y=min(RockDomain.Borders.Y);
+
+% Setup computational grid (with buffer zones). Cells are the seeding cells,
+% so the grid spacing is cell_size and particles sit at Gauss points of grid cells.
+buffer_cells = 0;
+GRID = struct(...
+    'min_x', 0, 'min_y', 0, ...
+    'hx', cell_size, 'hy', cell_size, ...
+    'Nx', nx_cells + buffer_cells, 'Ny', ny_cells + buffer_cells);
+GRID.max_x = GRID.min_x + GRID.Nx * GRID.hx;
+GRID.max_y = GRID.min_y + GRID.Ny * GRID.hy;
+
+fprintf('Grid: %dx%d cells, cell size: %.3fx%.3f m, extent [0, %.2f] x [0, %.2f] m\n', ...
+    GRID.Nx, GRID.Ny, GRID.hx, GRID.hy, GRID.max_x, GRID.max_y);
+
+% Grid nodes
+x_g = GRID.min_x + GRID.hx*(0:GRID.Nx);
+y_g = GRID.min_y + GRID.hy*(0:GRID.Ny);
+[Xg, Yg] = meshgrid(x_g, y_g);
+
+strong_bc_x = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+strong_bc_y = int32(zeros((GRID.Nx+1) * (GRID.Ny+1), 1));
+
+tol_bc = 1e-4;
+bottom_nodes = (abs(Yg(:) - DOMAIN.min_y) < tol_bc & Xg(:)>=DOMAIN.min_x & Xg(:)<=DOMAIN.max_x);
+right_nodes  = (abs(Xg(:) - DOMAIN.max_x) < tol_bc & Yg(:)>=DOMAIN.min_y & Yg(:)<=DOMAIN.max_y);
+
+if BOUNDARY_S.fix_bottom_x
+    strong_bc_x(bottom_nodes) = int32(1);
+end
+if BOUNDARY_S.fix_bottom_y
+    strong_bc_y(bottom_nodes) = int32(1);
+end
+if BOUNDARY_S.fix_right_x
+    strong_bc_x(right_nodes) = int32(1);
+end
+if BOUNDARY_S.fix_right_y
+    strong_bc_y(right_nodes) = int32(1);
+end
+
+fprintf('Strong BCs: %d bottom nodes, %d right nodes\n', sum(bottom_nodes), sum(right_nodes));
+
+figure
+plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
+plot(Xg(strong_bc_x==1), Yg(strong_bc_x==1), 'rs', 'MarkerSize', 3);
+axis equal; title('Nodes with strong BCs');
+
+% Initial history field from the enabled fractures (overlapping bands: max)
+l0 = PHASE_FIELD.length_scale;
+Gc = PHASE_FIELD.energy_release;
+
+H_init = zeros(size(mat_points, 1), 1);
+for k = 1:numel(FRACTURES)
+    if ~FRACTURES(k).enabled
+        continue
+    end
+    P_crack = readmatrix(fullfile(script_dir, FRACTURES(k).file), 'NumHeaderLines', 1);
+    P_crack = P_crack - origin;
+    FRACTURES(k).points = P_crack;
+
+    % Distance of every material point from the fracture polyline
+    d_crack = distance_to_polyline(mat_points(:,1), mat_points(:,2), P_crack);
+
+    % Gc/(4*l0) is the history value that gives c = 1/2 for this solver
+    % (phase-field eq. reads (1 + 4*l0*(1-k)*H/Gc)*c - 4*l0^2*lap(c) = 1),
+    % so B sets how broken the fracture is: c_min ~ 1/(1 + B).
+    in_band = d_crack <= l0;
+    H_init(in_band) = max(H_init(in_band), CRACK.B * Gc / (4 * l0) * (1 - d_crack(in_band) / l0));
+
+    fprintf('Fracture %s: %d vertices, %d particles seeded\n', ...
+        FRACTURES(k).file, size(P_crack, 1), sum(in_band));
+end
+fprintf('Initial history field: max H_0 = %.3e\n', max(H_init));
+
+figure
+plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
+seeded = H_init > 0;
+scatter(mat_points(seeded,1), mat_points(seeded,2), 4, H_init(seeded), 'filled');
+for k = find([FRACTURES.enabled])
+    plot(FRACTURES(k).points(:,1), FRACTURES(k).points(:,2), 'r-');
+end
+axis equal; colorbar; title('Initial history field H_0');
+
+% Per-particle material properties: conglomerate everywhere, LAYER inside the band
+E_p   = MATERIAL.conglomerate.E   * ones(size(mat_points, 1), 1);
+nu_p  = MATERIAL.conglomerate.nu  * ones(size(mat_points, 1), 1);
+rho_p = MATERIAL.conglomerate.rho * ones(size(mat_points, 1), 1);
+
+if LAYER.enabled
+    if isnan(LAYER.E)
+        error('Set LAYER.E (kN/m^2) before enabling the layer');
+    end
+    P_top = readmatrix(fullfile(script_dir, LAYER.file_top),    'NumHeaderLines', 1) - origin;
+    P_bot = readmatrix(fullfile(script_dir, LAYER.file_bottom), 'NumHeaderLines', 1) - origin;
+
+    % Close the band as top polyline + bottom polyline walked backwards; flip the
+    % bottom one first if needed, so the closing segments do not cross each other
+    if norm(P_top(end,:) - P_bot(1,:)) < norm(P_top(end,:) - P_bot(end,:))
+        P_bot = flipud(P_bot);
+    end
+    P_layer = [P_top; flipud(P_bot)];
+
+    in_layer = inpolygon(mat_points(:,1), mat_points(:,2), P_layer(:,1), P_layer(:,2));
+    E_p(in_layer)   = LAYER.E;
+    nu_p(in_layer)  = LAYER.nu;
+    rho_p(in_layer) = LAYER.rho;
+
+    fprintf('Layer: %d particles (%.0f m^2) with E = %.3e kN/m^2\n', ...
+        sum(in_layer), sum(gauss_weights(in_layer)), LAYER.E);
+
+    figure
+    plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
+    plot(mat_points(in_layer,1), mat_points(in_layer,2), '.', 'MarkerSize', 1);
+    plot(P_top(:,1), P_top(:,2), 'r-', P_bot(:,1), P_bot(:,2), 'b-');
+    axis equal; title('Softer layer (red: top, blue: bottom)');
+end
+
+NP = size(mat_points, 1);
+fprintf('Generated %d material points\n', NP);
+
+weak_bc_x = int64(zeros(NP,1));
+weak_bc_y = int64(zeros(NP,1));
+
+weak_bc_x_val=zeros(NP,2);
+weak_bc_y_val=zeros(NP,2);
+
+
+
+%% =============================================================================
+%%                            DATA EXPORT
+%% =============================================================================
+
+% Assemble data structure for export
+DATA = struct(...
+    "num_particles", NP, ...
+    "x", mat_points(:,1), ...
+    "y", mat_points(:,2), ...
+    "dprops", struct(...
+        "rho_p", rho_p, ...
+        "V_p", gauss_weights, ...
+        "M_p", rho_p .* gauss_weights, ...
+        "Young_p", E_p, ...
+        "Poisson_p", nu_p, ...
+        "b_x_p", zeros(NP,1), ...
+        "b_y_p", g*ones(NP,1), ...
+        "t_x_p", zeros(NP,1), ...
+        "t_y_p", zeros(NP,1), ...
+        "f_ext_x_p", zeros(NP,1), ...
+        "f_ext_y_p", zeros(NP,1), ...
+        "ph_field_p", ones(NP,1), ...
+        "ell0_p", PHASE_FIELD.length_scale * ones(NP,1), ...
+        "k_p", PHASE_FIELD.degradation * ones(NP,1), ...
+        "Gc_p", PHASE_FIELD.energy_release * ones(NP,1), ...
+        "H_p", H_init, ...
+        "ux_p", zeros(NP,1), ...
+        "uy_p", zeros(NP,1), ...
+        "vx_p", zeros(NP,1), ...
+        "vy_p", zeros(NP,1), ...
+        "mom_x_p", zeros(NP,1), ...
+        "mom_y_p", zeros(NP,1), ...
+        "Dux_p", zeros(NP,1), ...
+        "Duy_p", zeros(NP,1), ...
+        "eps_xx_p", zeros(NP,1), ...
+        "eps_yy_p", zeros(NP,1), ...
+        "gamma_xy_p", zeros(NP,1), ...
+        "sigma_xx_p", zeros(NP,1), ...
+        "sigma_yy_p", zeros(NP,1), ...
+        "sigma_xy_p", zeros(NP,1), ...
+        "f_ext_penalty_x_p",zeros(NP,1), ...
+        "f_ext_penalty_y_p",zeros(NP,1), ...
+         "f_int_penalty_x_p",zeros(NP,1), ...
+        "f_int_penalty_y_p",zeros(NP,1), ...
+         "f_int_x_p",zeros(NP,1), ...
+        "f_int_y_p",zeros(NP,1), ...
+         "weak_bc_x_val", weak_bc_x_val(:,1),...
+         "weak_bc_x_penalty_param",weak_bc_x_val(:,2),...
+        "weak_bc_y_val", weak_bc_y_val(:,1),...
+        "weak_bc_y_penalty_param",weak_bc_y_val(:,2)...
+    ), ...
+    "iprops", struct(...
+        "labels", int64(0:NP-1)',...
+        "weak_bc_x", weak_bc_x,...
+        "weak_bc_y", weak_bc_y...
+    ), ...
+    "grid_properties", struct(...
+        "nx", GRID.Nx, ...
+        "ny", GRID.Ny, ...
+        "hx", GRID.hx, ...
+        "hy", GRID.hy ...
+    ), ...
+    "node_info", struct(...
+        "bc_x", strong_bc_x, ...
+        "bc_y", strong_bc_y ...
+    ), ...
+    "grid_vars", struct(...
+        "x_g", Xg(:), ...
+        "y_g", Yg(:), ...
+        "Dux", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "Duy", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "ux", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "uy", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "vx_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "vy_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "mom_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "mom_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_x_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_y_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ph_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "ph_field_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "M_g", zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_penalty_x_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_ext_penalty_y_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1),...
+         "f_int_penalty_x_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1), ...
+        "f_int_penalty_y_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1)...
+    ));
+
+% Export to JSON (next to this script, not in MATLAB's current folder)
+json = jsonencode(DATA);
+fid = fopen(fullfile(script_dir, "DATA.json"), "w");
+fprintf(fid, '%s', json);
+fclose(fid);
+
+%% =============================================================================
+%%                           HELPER FUNCTIONS
+%% =============================================================================
+
+function [points, weights] = get_gauss_quadrature(n)
+    % Returns Gauss-Legendre quadrature points and weights for [-1, 1] interval
+    switch n
+        case 1
+            points = 0;
+            weights = 2;
+        case 2
+            points = [-1/sqrt(3); 1/sqrt(3)];
+            weights = [1; 1];
+        case 3
+            points = [-sqrt(3/5); 0; sqrt(3/5)];
+            weights = [5/9; 8/9; 5/9];
+        case 4
+            p1 = sqrt((3 - 2*sqrt(6/5))/7);
+            p2 = sqrt((3 + 2*sqrt(6/5))/7);
+            w1 = (18 + sqrt(30))/36;
+            w2 = (18 - sqrt(30))/36;
+            points = [-p2; -p1; p1; p2];
+            weights = [w2; w1; w1; w2];
+        case 5
+            p1 = sqrt(5 - 2*sqrt(10/7))/3;
+            p2 = sqrt(5 + 2*sqrt(10/7))/3;
+            w1 = (322 + 13*sqrt(70))/900;
+            w2 = (322 - 13*sqrt(70))/900;
+            points = [-p2; -p1; 0; p1; p2];
+            weights = [w2; w1; 128/225; w1; w2];
+        otherwise
+            error('Gauss quadrature only supports 1-5 points');
+    end
+end
+
+function d = distance_to_segment(x, y, p_start, p_end)
+    % Distance of each point (x(i), y(i)) from the straight segment p_start-p_end.
+    % x, y      : column vectors of coordinates
+    % p_start   : [x1 y1] first endpoint of the segment
+    % p_end     : [x2 y2] second endpoint of the segment
+    % d         : column vector, d(i) = dist((x(i),y(i)), segment)
+    %
+    % The projection parameter t is clamped to [0,1], so points beyond the
+    % endpoints measure the distance from the endpoint (rounded crack tip),
+    % not from the infinite line.
+
+    vx = p_end(1) - p_start(1);
+    vy = p_end(2) - p_start(2);
+    len2 = vx^2 + vy^2;
+
+    if len2 < eps
+        % Degenerate segment: distance from the single point p_start
+        d = sqrt((x - p_start(1)).^2 + (y - p_start(2)).^2);
+        return
+    end
+
+    % Parametric projection of each point onto the (infinite) line
+    t = ((x - p_start(1)) * vx + (y - p_start(2)) * vy) / len2;
+
+    % Clamp to the segment
+    t = min(max(t, 0), 1);
+
+    % Closest point on the segment and its distance
+    cx = p_start(1) + t * vx;
+    cy = p_start(2) + t * vy;
+
+    d = sqrt((x - cx).^2 + (y - cy).^2);
+end
+
+function d = distance_to_polyline(x, y, P)
+    % Distance of each point (x(i), y(i)) from the open polyline with vertices P.
+    % P : n-by-2 [x y], consecutive rows joined by straight segments
+    d = inf(size(x));
+    for k = 1:size(P, 1) - 1
+        d = min(d, distance_to_segment(x, y, P(k,:), P(k+1,:)));
+    end
+end

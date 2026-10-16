@@ -177,8 +177,10 @@ public:
                                        bool is_plane_stress,
                                        std::vector<Eigen::Matrix3d>& D_matrices);
 
-    // Assembles the global stiffness matrix using DOF mapping
-    Eigen::SparseMatrix<double> assemble_global_stiffness_matrix(
+    // Assembles the global stiffness matrix K = [K_ff 0; 0 I] using DOF mapping.
+    // The free-row/Dirichlet-column block K_fc is returned separately (same size as K)
+    // so that K_fc * u_D can be moved to the right-hand side.
+    std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> assemble_global_stiffness_matrix(
         particles_t& p,
         const particle_Bmatrices& particle_Bmatrices,
         const std::vector<Eigen::Matrix3d>& D_matrices,
@@ -221,13 +223,18 @@ public:
         bool is_plane_stress,
         ParticleHistoryState& history_state);
 
-    std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(
+    // Returns (f_ext_penalty, f_int_penalty, K_penalty, K_penalty_fc). Dirichlet rows are left
+    // out; the free-row/Dirichlet-column block is returned in K_penalty_fc, as for the stiffness.
+    using PenaltyTerms = std::tuple<Eigen::VectorXd, Eigen::VectorXd,
+                                    Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>>;
+
+    PenaltyTerms assemble_penalty_terms(
         particles_t& p,
         Eigen::VectorXd& displacement,
         const ElasticityDOFMapping& dof_map,
         int current_step = -1);
 
-    std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::SparseMatrix<double>> assemble_penalty_terms(
+    PenaltyTerms assemble_penalty_terms(
         particles_t& p,
         Eigen::VectorXd& displacement,
         const ElasticityDOFMapping& dof_map,

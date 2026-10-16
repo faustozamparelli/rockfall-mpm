@@ -9,8 +9,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# --- Debug configuration ---
-set(CMAKE_BUILD_TYPE Debug)
+# --- Build type: Release unless asked otherwise (-DCMAKE_BUILD_TYPE=Debug) ---
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Debug or Release)" FORCE)
+endif()
 set(CMAKE_CXX_FLAGS_DEBUG "-g -O0 -DDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 
@@ -78,4 +80,10 @@ if (TARGET SuiteSparse::umfpack)
     target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::umfpack)
 else()
     target_link_libraries(${PROJECT_NAME} PRIVATE umfpack amd colamd suitesparseconfig)
+endif()
+
+if (TARGET SuiteSparse::cholmod)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::cholmod)
+else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE cholmod)
 endif()

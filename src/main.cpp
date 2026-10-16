@@ -290,7 +290,7 @@ int main(int argc, char** argv) {
                     }
 
                     // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [F_ext_penalty, F_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                    auto [F_ext_penalty, F_int_penalty, K_penalty, K_penalty_fc] = settings.enable_boundary_tracking
                         ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
                         : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                     res_u += (F_ext_penalty - F_int_penalty);
@@ -307,12 +307,23 @@ int main(int argc, char** argv) {
                         
                         // 4c) Assemble stiffness matrix
                         const auto t_k_start = clock::now();
-                        auto K_el = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map, settings.elasticity_diag_reg);
+                        auto [K_el, K_fc] = EL_assembler.assemble_global_stiffness_matrix(ptcls, particle_Bmatrices, D_matrices, EL_dof_map, settings.elasticity_diag_reg);
                         add_timing("elasticity_stiffness_assembly", t_k_start);
                         
                         K_el += K_penalty;
 
-
+                        // Known Dirichlet increments (the Dirichlet slots of res_u): move their
+                        // coupling to the free equations to the right-hand side
+                        {
+                            const idx_t n_free = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+                            const idx_t n_dir  = EL_dof_map.ndir.x + EL_dof_map.ndir.y;
+                            if (res_u.segment(n_free, n_dir).squaredNorm() > 0.0) {
+                                Eigen::VectorXd du_D = Eigen::VectorXd::Zero(EL_system_size);
+                                du_D.segment(n_free, n_dir) = res_u.segment(n_free, n_dir);
+                                res_u -= K_fc * du_D;
+                                res_u -= K_penalty_fc * du_D;
+                            }
+                        }
 
                         // 4d) Solve linear system K * du = res_u
                         const auto t_el_solve_start = clock::now();
@@ -338,20 +349,11 @@ int main(int argc, char** argv) {
 
                         // 4i) Compute residual on degrees of freedom and map to Eigen vector
                         res_u = (F_ext - F_ext_0) - (F_int - F_int_0);
-                        // Set Dirichlet nodes: prescribed increment on first iteration, zero on subsequent
-                        if (int_it == 0) {
-                            idx_t dir_start_x = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
-                            for (idx_t k = 0; k < EL_dof_map.ndir.x; ++k)
-                                res_u[dir_start_x + k] = EL_dof_map.prescribed_x[k];
-                            idx_t dir_start_y = dir_start_x + EL_dof_map.ndir.x;
-                            for (idx_t k = 0; k < EL_dof_map.ndir.y; ++k)
-                                res_u[dir_start_y + k] = EL_dof_map.prescribed_y[k];
-                        } else {
-                            res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
-                        }
+                        // Dirichlet nodes: the prescribed increment was imposed by the first solve
+                        res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                         // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                        auto [f_ext_penalty, f_int_penalty, K_penalty] = settings.enable_boundary_tracking
+                        auto [f_ext_penalty, f_int_penalty, K_penalty, K_penalty_fc] = settings.enable_boundary_tracking
                             ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
                             : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                         res_u += (f_ext_penalty - f_int_penalty);
@@ -465,6 +467,12 @@ int main(int argc, char** argv) {
                                     const double d_gxy = strain_state.gxy[ip]  - ptcls.dprops["gamma_xy_p"][ip];
                                     const double update = (1+d_exx+d_eyy);
                                     ptcls.dprops["V_p"][ip] *= update;
+
+                                    // F is not evolved here, so keep V0 consistent with the explicit
+                                    // update V = det F * V0; a checkpoint then restarts with this volume
+                                    const double detF = ptcls.dprops["F_xx_p"][ip] * ptcls.dprops["F_yy_p"][ip]
+                                                      - ptcls.dprops["F_xy_p"][ip] * ptcls.dprops["F_yx_p"][ip];
+                                    ptcls.dprops["V0_p"][ip] = ptcls.dprops["V_p"][ip] / detF;
                                 }
 
                                 ptcls.dprops["eps_xx_p"][ip] = strain_state.exx[ip];
@@ -636,6 +644,30 @@ int main(int argc, char** argv) {
 
                     H_p[ip] = history_state.h[ip];
                 }
+            }
+
+            // kinetic energy and largest particle velocity, to monitor equilibrium / dynamics
+            {
+                const auto& M_p  = ptcls.dprops.at("M_p");
+                const auto& vx_p = ptcls.dprops.at("vx_p");
+                const auto& vy_p = ptcls.dprops.at("vy_p");
+                double E_kin = 0.0;
+                double v2_max = 0.0;
+                idx_t ip_max = 0;
+                for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+                    const double v2 = vx_p[ip] * vx_p[ip] + vy_p[ip] * vy_p[ip];
+                    E_kin += 0.5 * M_p[ip] * v2;
+                    if (v2 > v2_max) { v2_max = v2; ip_max = ip; }
+                }
+                std::ofstream ke_out = open_csv_log(settings.output_dir + "kinetic_energy.csv",
+                                                    "step,time,E_kin,v_max,x_vmax,y_vmax");
+                ke_out << current_step << ","
+                       << std::scientific << std::setprecision(10)
+                       << (current_step - settings.start_step) * settings.dt << ","
+                       << E_kin << "," << std::sqrt(v2_max) << ","
+                       << ptcls.x[ip_max] << "," << ptcls.y[ip_max] << "\n";
+                std::cout << "  E_kin = " << std::scientific << std::setprecision(6) << E_kin
+                          << ", v_max = " << std::sqrt(v2_max) << std::defaultfloat << "\n";
             }
         }
         add_timing("external_loop_total", t_ext_loop_start);
