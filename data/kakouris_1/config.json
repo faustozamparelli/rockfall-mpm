@@ -42,5 +42,7 @@
   "update_particle_volume": false,
   "k_p_override": 1.0e-6,
   "gravity_ramp_steps": 0,
-  "min_nodal_volume_frac": 0.03
+  "min_nodal_volume_frac": 0.03,
+  "freeze_history": false,
+  "water_pressure": false
 }

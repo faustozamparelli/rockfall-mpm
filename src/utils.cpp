@@ -2,12 +2,15 @@
 #include <algorithm>
 #include <filesystem>
 #include <iomanip>
+#include <set>
 #include <unordered_set>
 #include <utility>
 #include <cstdint>
 #include <cstring>
 #include <zlib.h>
 #include <stdexcept>
+#include <cmath>
+#include <deque>
 
 
 namespace {
@@ -65,10 +68,12 @@ std::string vtk_binary_payload(const std::vector<T>& values) {
     uLongf compressed_size = compressBound(uncompressed_size);
     std::vector<uint8_t> compressed(compressed_size);
 
+    // Z_BEST_SPEED: same file size as Z_BEST_COMPRESSION on these arrays (doubles barely
+    // compress), about 10x faster
     if (compress2(compressed.data(), &compressed_size,
                   reinterpret_cast<const Bytef*>(values.data()),
                   uncompressed_size,
-                  Z_BEST_COMPRESSION) != Z_OK) {
+                  Z_BEST_SPEED) != Z_OK) {
         throw std::runtime_error("zlib compression failed in vtk_binary_payload");
     }
     compressed.resize(compressed_size);
@@ -721,12 +726,159 @@ void export_state(const particles_t& ptcls,
                   int step,
                   const std::vector<BoundaryEdge>& boundary_edges,
                   const std::vector<std::array<double, 2>>& boundary_normals) {
+    // Material constants do not change during a run: write them only in the initial frame
+    static const std::set<std::string> constant_fields = {
+        "Young_p", "Poisson_p", "rho_p", "Gc_p", "ell0_p"};
+    std::vector<std::string> particle_fields = settings.particle_fields_to_export;
+    if (step != settings.start_step) {
+        particle_fields.erase(
+            std::remove_if(particle_fields.begin(), particle_fields.end(),
+                           [](const std::string& f) { return constant_fields.count(f) > 0; }),
+            particle_fields.end());
+    }
+
     export_data(ptcls, grid_vars, settings.output_dir, step, "time",
-                settings.particle_fields_to_export, settings.particle_export_format,
+                particle_fields, settings.particle_export_format,
                 settings.grid_fields_to_export, true);
 
     if (settings.enable_boundary_tracking) {
         export_boundary_vtp(ptcls, boundary_edges, boundary_normals,
                             settings.output_dir, step, "time");
     }
+}
+
+// ---------------------------------------------------------------------------
+//  Water pressure in the crack
+// ---------------------------------------------------------------------------
+
+idx_t ensure_initial_crack_flag(particles_t& ptcls) {
+    if (ptcls.iprops.find("crack0_p") == ptcls.iprops.end()) {
+        const auto& H_p = ptcls.dprops.at("H_p");
+        auto& flag = ptcls.iprops["crack0_p"];
+        flag.assign(ptcls.num_particles, 0);
+        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            if (H_p[ip] > 0.0) flag[ip] = 1;
+        }
+    }
+    const auto& flag = ptcls.iprops.at("crack0_p");
+    return static_cast<idx_t>(std::count(flag.begin(), flag.end(), 1));
+}
+
+WaterForceStats compute_water_force(particles_t& ptcls,
+                                    std::map<std::string, std::vector<double>>& grid_vars,
+                                    const particle_Bmatrices& Bmatrices,
+                                    const RunConfig& settings,
+                                    int current_step) {
+    constexpr double gamma_w = 9.81;   // kN/m^3
+
+    WaterForceStats stats;
+    const idx_t num_nodes = ptcls.grid.num_global_nodes();
+    const idx_t nodes_per_col = ptcls.grid.num_rows() + 1;   // node = row + col * nodes_per_col
+    const idx_t num_node_cols = ptcls.grid.num_cols() + 1;
+    const double hy = ptcls.grid.hy();
+
+    // current water level
+    const int n_ramp = settings.water_ramp_steps;
+    const double lambda_w = (n_ramp > 0)
+        ? std::min(1.0, static_cast<double>(current_step - settings.start_step) / n_ramp)
+        : 1.0;
+    const double y_w = settings.water_level_start
+                     + lambda_w * (settings.water_level_end - settings.water_level_start);
+    stats.water_level = y_w;
+
+    const auto& c_g = grid_vars.at("ph_field_g");
+    const auto& M_g = grid_vars.at("M_g");
+    const auto& c_p = ptcls.dprops.at("ph_field_p");
+    const auto& V_p = ptcls.dprops.at("V_p");
+    const auto& l0_p = ptcls.dprops.at("ell0_p");
+    const auto& crack0 = ptcls.iprops.at("crack0_p");
+
+    auto node_y = [&](idx_t n) { return static_cast<double>(n % nodes_per_col) * hy; };
+    // inactive nodes carry c = 0 in ph_field_g: only nodes with mass can hold water
+    auto is_open = [&](idx_t n) {
+        return M_g[n] > 0.0 && c_g[n] < settings.water_c_wet && node_y(n) < y_w;
+    };
+    auto for_each_neighbour = [&](idx_t n, auto&& f) {
+        const idx_t r = n % nodes_per_col, col = n / nodes_per_col;
+        if (r > 0)                    f(n - 1);
+        if (r + 1 < nodes_per_col)    f(n + 1);
+        if (col > 0)                  f(n - nodes_per_col);
+        if (col + 1 < num_node_cols)  f(n + nodes_per_col);
+    };
+
+    // 1) wet nodes: open nodes connected to the nodes of the initial-crack particles
+    std::vector<char> wet(num_nodes, 0);
+    std::deque<idx_t> queue;
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        if (crack0[ip] != 1) continue;
+        for (int i = 0; i < 4; ++i) {
+            const idx_t n = Bmatrices[ip][i].node;
+            if (!wet[n] && is_open(n)) { wet[n] = 1; queue.push_back(n); }
+        }
+    }
+    while (!queue.empty()) {
+        const idx_t n = queue.front(); queue.pop_front();
+        for_each_neighbour(n, [&](idx_t m) {
+            if (!wet[m] && is_open(m)) { wet[m] = 1; queue.push_back(m); }
+        });
+    }
+    stats.n_wet_nodes = static_cast<idx_t>(std::count(wet.begin(), wet.end(), 1));
+
+    // 2) wet zone: wet nodes grown by k nodes over active nodes, to cover the band flanks
+    const double l0 = *std::max_element(l0_p.begin(), l0_p.end());
+    const int k = static_cast<int>(std::ceil(2.0 * l0 / hy));
+    std::vector<int> dist(num_nodes, -1);
+    for (idx_t n = 0; n < num_nodes; ++n) {
+        if (wet[n]) { dist[n] = 0; queue.push_back(n); }
+    }
+    while (!queue.empty()) {
+        const idx_t n = queue.front(); queue.pop_front();
+        if (dist[n] >= k) continue;
+        for_each_neighbour(n, [&](idx_t m) {
+            if (dist[m] < 0 && M_g[m] > 0.0) { dist[m] = dist[n] + 1; queue.push_back(m); }
+        });
+    }
+
+    // 3) force on the shell particles
+    auto& f_w_x_p = ptcls.dprops["f_w_x_p"];
+    auto& f_w_y_p = ptcls.dprops["f_w_y_p"];
+    f_w_x_p.assign(ptcls.num_particles, 0.0);
+    f_w_y_p.assign(ptcls.num_particles, 0.0);
+    const double dc = settings.water_c_shell_max - settings.water_c_shell_min;
+
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+        const double y = ptcls.y[ip];
+        if (y >= y_w) continue;
+        if (c_p[ip] < settings.water_c_shell_min || c_p[ip] > settings.water_c_shell_max) continue;
+
+        bool in_zone = false;
+        double gx = 0.0, gy = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const idx_t n = Bmatrices[ip][i].node;
+            if (dist[n] >= 0) in_zone = true;
+            gx += Bmatrices[ip][i].matrix(0, 0) * c_g[n];   // dN/dx
+            gy += Bmatrices[ip][i].matrix(1, 1) * c_g[n];   // dN/dy
+        }
+        if (!in_zone) continue;
+
+        const double norm = std::hypot(gx, gy);
+        if (norm < 1e-3 / l0_p[ip]) continue;               // direction undefined
+
+        const double p = gamma_w * (y_w - y);
+        // p * n * (|grad c| / dc) * V  =  p * grad c / dc * V
+        const double scale = p / dc * V_p[ip];
+        f_w_x_p[ip] = scale * gx;
+        f_w_y_p[ip] = scale * gy;
+
+        ++stats.n_loaded_particles;
+        if (f_w_x_p[ip] >= 0.0) { stats.F_pos_x += f_w_x_p[ip]; stats.F_pos_y += f_w_y_p[ip]; }
+        else                    { stats.F_neg_x += f_w_x_p[ip]; stats.F_neg_y += f_w_y_p[ip]; }
+    }
+
+    // 4) to the grid (p2g accumulates, so start from zero)
+    grid_vars["f_w_x_g"].assign(num_nodes, 0.0);
+    grid_vars["f_w_y_g"].assign(num_nodes, 0.0);
+    ptcls.p2g(grid_vars, {"f_w_x_p", "f_w_y_p"}, {"f_w_x_g", "f_w_y_g"});
+
+    return stats;
 }

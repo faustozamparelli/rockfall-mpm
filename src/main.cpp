@@ -73,6 +73,17 @@ int main(int argc, char** argv) {
     if (ptcls.dprops.find("V0_p") == ptcls.dprops.end()) {
         ptcls.dprops["V0_p"] = ptcls.dprops.at("V_p");
     }
+    // 1c.3) Water pressure: flag of the initial crack (seed of the wet region) and force fields
+    if (settings.water_pressure) {
+        const idx_t n_crack0 = ensure_initial_crack_flag(ptcls);
+        std::cout << "Water pressure: " << n_crack0 << " particles flagged as initial crack (crack0_p)\n";
+        if (n_crack0 == 0) {
+            std::cerr << "ERROR: water_pressure = true but no particle has crack0_p = 1 (H_p > 0)\n";
+            return 1;
+        }
+        ptcls.dprops["f_w_x_p"].assign(ptcls.num_particles, 0.0);
+        ptcls.dprops["f_w_y_p"].assign(ptcls.num_particles, 0.0);
+    }
 
 
     // 1d) Load grid variables and node information (boundary conditions)
@@ -411,7 +422,13 @@ int main(int argc, char** argv) {
                     }
                 }
                 const auto t_history_start = clock::now();
-                EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
+                // without phase field c = 1, so H is not updated either: it would record the
+                // tensile energy of an undamaged body as if it were a damage history
+                if (settings.freeze_history || !settings.is_phase_field) {
+                    history_state.h = ptcls.dprops.at("H_p");
+                } else {
+                    EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
+                }
                 add_timing("history_field_update", t_history_start);
 
                 Eigen::VectorXd res_ph;
@@ -558,11 +575,44 @@ int main(int argc, char** argv) {
                 ptcls.dprops["ph_field_p"] = std::vector<double>(ptcls.num_particles, 1.0);
             }
 
+            // water pressure in the crack, from the phase field just computed: added to the
+            // external nodal forces before the momentum update
+            if (settings.water_pressure) {
+                const auto t_water_start = clock::now();
+                const WaterForceStats ws = compute_water_force(ptcls, grid_vars, particle_Bmatrices,
+                                                               settings, current_step);
+                auto& f_ext_x_g = grid_vars.at("f_ext_x_g");
+                auto& f_ext_y_g = grid_vars.at("f_ext_y_g");
+                const auto& f_w_x_g = grid_vars.at("f_w_x_g");
+                const auto& f_w_y_g = grid_vars.at("f_w_y_g");
+                for (idx_t i = 0; i < num_nodes; ++i) {
+                    f_ext_x_g[i] += f_w_x_g[i];
+                    f_ext_y_g[i] += f_w_y_g[i];
+                }
+                add_timing("water_force", t_water_start);
+
+                std::ofstream w_out = open_csv_log(settings.output_dir + "water_force.csv",
+                    "step,time,water_level,n_wet_nodes,n_loaded_particles,F_pos_x,F_pos_y,F_neg_x,F_neg_y");
+                w_out << current_step << "," << std::scientific << std::setprecision(10)
+                      << (current_step - settings.start_step) * settings.dt << ","
+                      << ws.water_level << "," << ws.n_wet_nodes << "," << ws.n_loaded_particles << ","
+                      << ws.F_pos_x << "," << ws.F_pos_y << "," << ws.F_neg_x << "," << ws.F_neg_y << "\n";
+                std::cout << "  Water: level = " << std::fixed << std::setprecision(3) << ws.water_level
+                          << ", wet nodes = " << ws.n_wet_nodes
+                          << ", loaded particles = " << ws.n_loaded_particles
+                          << ", F(+x side) = " << std::scientific << std::setprecision(4) << ws.F_pos_x
+                          << ", F(-x side) = " << ws.F_neg_x << std::defaultfloat << "\n";
+            }
+
             EL_assembler.compute_constitutive_matrices(ptcls, &strain_state, settings.is_plane_stress, D_matrices);
             EL_assembler.compute_stress(ptcls, strain_state, D_matrices, stress_state);
 
             ParticleHistoryState history_state(ptcls.num_particles);
-            EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
+            if (settings.freeze_history || !settings.is_phase_field) {
+                history_state.h = ptcls.dprops.at("H_p");
+            } else {
+                EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
+            }
 
             // compute internal forces from particle stresses
             EL_assembler.compute_internal_forces(ptcls, stress_state, particle_Bmatrices, grid_vars, EL_dof_map);

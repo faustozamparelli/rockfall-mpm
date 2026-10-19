@@ -45,7 +45,8 @@ void export_data(const particles_t& ptcls,
 // Write one complete visualization frame for `step`: the particle and grid fields listed in the
 // config, plus the boundary edges when boundary tracking is enabled. Used both for the initial
 // state at start_step and for every exported step of the time loop, so the two always emit the
-// same set of files.
+// same set of files. Material constants (Young_p, Poisson_p, rho_p, Gc_p, ell0_p) are written
+// only in the initial frame.
 void export_state(const particles_t& ptcls,
                   const std::map<std::string, std::vector<double>>& grid_vars,
                   const RunConfig& settings,
@@ -193,5 +194,36 @@ double compute_load_path_force(const particles_t& ptcls,
                                LoadDirection load_direction,
                                double& F_accumulated_x,
                                double& F_accumulated_y);
+
+// ---------------------------------------------------------------------------
+//  Water pressure in the crack
+// ---------------------------------------------------------------------------
+
+// Mark the particles of the initial crack (H_p > 0) in iprops "crack0_p", if not present yet.
+// Must be called on a state whose H_p holds only the initial cracks (e.g. a frozen-history
+// static checkpoint); the flag is saved in every checkpoint afterwards. Returns the count.
+idx_t ensure_initial_crack_flag(particles_t& ptcls);
+
+struct WaterForceStats {
+    double water_level = 0.0;
+    idx_t  n_wet_nodes = 0;
+    idx_t  n_loaded_particles = 0;
+    double F_pos_x = 0.0, F_pos_y = 0.0;   // sum of the forces with f_x >= 0
+    double F_neg_x = 0.0, F_neg_y = 0.0;   // sum of the forces with f_x < 0
+};
+
+// Hydrostatic water pressure in the initial crack and in the damage connected to it.
+// Wet nodes: active grid nodes (M_g > 0) with c < water_c_wet and below the current water
+// level, connected (4-neighbour) to the nodes of the initial-crack particles; the wet zone is
+// that set grown by ceil(2*l0/h) nodes, so that it covers the flanks of the band. Loaded
+// particles: c in [water_c_shell_min, water_c_shell_max], below the water level, in a cell
+// touching the wet zone. Force f_p = p * grad(c)/|grad(c)| * |grad(c)|/(c_max - c_min) * V_p,
+// so that each face receives the pressure p. Writes dprops f_w_x_p / f_w_y_p and the grid
+// fields f_w_x_g / f_w_y_g (needs ph_field_g, ph_field_p and M_g of the current step).
+WaterForceStats compute_water_force(particles_t& ptcls,
+                                    std::map<std::string, std::vector<double>>& grid_vars,
+                                    const particle_Bmatrices& Bmatrices,
+                                    const RunConfig& settings,
+                                    int current_step);
 
 #endif // UTILS_H

@@ -126,6 +126,27 @@ struct RunConfig {
     // carry no material. Prescribed DOFs are never suppressed. 0 = no screening (legacy
     // behaviour); 0.03 removes the support-driven ill-conditioning without touching real nodes.
     double min_nodal_volume_frac{};
+
+    // Keep the history field H_p as read from the input file (e.g. the initial H_0 of the
+    // pre-existing fractures): the phase field is solved from it, but H is never updated.
+    // Gives the equilibrium of a body with prescribed, non-propagating cracks. Only matters
+    // with is_phase_field = true: without phase field H is never updated anyway.
+    bool freeze_history{};
+
+    // Hydrostatic water pressure in the initial crack and in the damage connected to it
+    // (explicit transient with phase field only). The water level rises linearly from
+    // water_level_start to water_level_end over water_ramp_steps steps. The force
+    // p * grad(c)/|grad(c)| is applied on the particles with c in water_c_shell, weighted so
+    // that each crack face receives the pressure p; the wet region is made of the grid nodes
+    // with c < water_c_wet connected to the initial crack (particles with crack0_p = 1).
+    // The water_* keys are only read (and required) when water_pressure = true.
+    bool water_pressure{};
+    double water_level_start{};
+    double water_level_end{};
+    int water_ramp_steps{};
+    double water_c_shell_min{};
+    double water_c_shell_max{};
+    double water_c_wet{};
 };
 
 // =============================================================================
@@ -145,7 +166,7 @@ inline const std::vector<std::string>& required_config_keys() {
         "restart_every_step_tstart", "restart_every_step_tstop", "boundary_alpha",
         "elasticity_diag_reg", "phasefield_diag_reg", "tol_ph", "tol_el", "start_step",
         "update_particle_volume", "k_p_override", "gravity_ramp_steps",
-        "min_nodal_volume_frac"
+        "min_nodal_volume_frac", "freeze_history", "water_pressure"
     };
     return keys;
 }
@@ -208,6 +229,34 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("k_p_override").get_to(s.k_p_override);
     j.at("gravity_ramp_steps").get_to(s.gravity_ramp_steps);
     j.at("min_nodal_volume_frac").get_to(s.min_nodal_volume_frac);
+    j.at("freeze_history").get_to(s.freeze_history);
+    j.at("water_pressure").get_to(s.water_pressure);
+
+    if (s.water_pressure) {
+        std::vector<std::string> missing_water;
+        for (const char* k : {"water_level_start", "water_level_end", "water_ramp_steps",
+                              "water_c_shell", "water_c_wet"}) {
+            if (!j.contains(k)) missing_water.push_back(k);
+        }
+        if (!missing_water.empty()) {
+            std::string msg = "water_pressure = true needs the key(s):";
+            for (const auto& k : missing_water) msg += " " + k;
+            throw std::runtime_error(msg);
+        }
+        j.at("water_level_start").get_to(s.water_level_start);
+        j.at("water_level_end").get_to(s.water_level_end);
+        j.at("water_ramp_steps").get_to(s.water_ramp_steps);
+        const auto shell = j.at("water_c_shell").get<std::vector<double>>();
+        if (shell.size() != 2 || !(shell[0] < shell[1])) {
+            throw std::runtime_error("water_c_shell must be [c_min, c_max] with c_min < c_max");
+        }
+        s.water_c_shell_min = shell[0];
+        s.water_c_shell_max = shell[1];
+        j.at("water_c_wet").get_to(s.water_c_wet);
+        if (!s.is_transient || !s.is_phase_field) {
+            throw std::runtime_error("water_pressure needs is_transient = true and is_phase_field = true");
+        }
+    }
 
     if (s.is_transient && s.dt <= 0.0) {
         throw std::runtime_error("dt must be positive when is_transient = true");
@@ -470,6 +519,15 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << (settings.min_nodal_volume_frac > 0.0
                       ? std::to_string(settings.min_nodal_volume_frac) + " of a cell"
                       : std::string("none (every touched node gets DOFs)")) << "\n"
+              << "History field H                       : "
+              << (!settings.is_phase_field ? "not updated (no phase field)"
+                  : settings.freeze_history ? "frozen (as read from the input)" : "evolving") << "\n"
+              << "Water pressure in the crack           : "
+              << (settings.water_pressure
+                      ? "level " + std::to_string(settings.water_level_start) + " -> "
+                            + std::to_string(settings.water_level_end) + " over "
+                            + std::to_string(settings.water_ramp_steps) + " step(s)"
+                      : std::string("none")) << "\n"
               << "Regime                                : "
               << (settings.is_transient ? "transient" : "stationary") << "\n";
     std::cout << "Time step size                        : ";
