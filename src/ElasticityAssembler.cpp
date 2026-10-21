@@ -334,9 +334,16 @@ void ElasticityAssembler::update_particle_velocity(
     grid_vars["delta_vx_g"] = delta_vx_g;
     grid_vars["delta_vy_g"] = delta_vy_g;
 
-    // FLIP: g2p accumulates (+=), so interpolating the increment onto vx_p, which still
-    // holds v_p^n, gives v_p^n + sum N*dv. Keep a copy, since vx_p is reused for PIC below.
+    // FLIP: v_p^n + sum N*dv. Keep a copy, since vx_p is reused for PIC below.
+    // 2026-10-21: fit the new quadgrid (thrust) behavior, where g2p overwrites the particle
+    // value instead of accumulating (+=). Save v_p^n and add it back after the g2p.
+    const auto vx_p_old = vx_p;
+    const auto vy_p_old = vy_p;
     p.g2p(grid_vars, {"delta_vx_g", "delta_vy_g"}, {"vx_p", "vy_p"});
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        vx_p[ip] += vx_p_old[ip];
+        vy_p[ip] += vy_p_old[ip];
+    }
     const auto vx_p_flip = p.dprops.at("vx_p");
     const auto vy_p_flip = p.dprops.at("vy_p");
 

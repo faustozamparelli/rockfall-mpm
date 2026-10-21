@@ -724,7 +724,15 @@ int main(int argc, char** argv) {
 
         // Grid to particles: displacement at particles
         const auto t_g2p_du_start = clock::now();
+        // 2026-10-21: fit the new quadgrid (thrust) behavior, where g2p overwrites the particle
+        // value instead of accumulating (+=). Keep the total displacement and add the increment.
+        const auto ux_p_old = ptcls.dprops.at("ux_p");
+        const auto uy_p_old = ptcls.dprops.at("uy_p");
         ptcls.g2p(grid_vars, {"Dux", "Duy"}, {"ux_p", "uy_p"});
+        for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
+            ptcls.dprops.at("ux_p")[ip] += ux_p_old[ip];
+            ptcls.dprops.at("uy_p")[ip] += uy_p_old[ip];
+        }
         // Dux_p / Duy_p were already filled before the state commit, for the out-of-grid check
         add_timing("g2p_displacement", t_g2p_du_start);
 
