@@ -9,6 +9,8 @@ cd "${SCRIPT_DIR}"
 # Config file passed to the binary. Each test case owns its config at data/<case>/config.json;
 # CASE picks one. Override with: TWINFALL_CONFIG=/path/to/x.json ./run.sh
 CONFIG_FILE="${TWINFALL_CONFIG:-}"
+# Build directory. Override with: TWINFALL_BUILD=build-thrust ./run.sh CASE
+BUILD_DIR="${TWINFALL_BUILD:-build}"
 
 list_cases() {
     for dir in "${SCRIPT_DIR}"/data/*/; do
@@ -188,7 +190,7 @@ fi
 
 if [[ -n "${DATA_FILE}" && "${DATA_FILE}" != /* ]]; then
     CANDIDATE_FROM_ROOT="${SCRIPT_DIR}/${DATA_FILE}"
-    CANDIDATE_FROM_BUILD="${SCRIPT_DIR}/build/${DATA_FILE}"
+    CANDIDATE_FROM_BUILD="${SCRIPT_DIR}/${BUILD_DIR}/${DATA_FILE}"
 
     if [[ -f "${CANDIDATE_FROM_ROOT}" ]]; then
         DATA_FILE="${CANDIDATE_FROM_ROOT}"
@@ -235,12 +237,12 @@ if [[ "${USE_INTERNAL_DEFAULTS}" != true ]]; then
 fi
 
 # Create build directory if it doesn't exist
-if [ ! -d "build" ]; then
-    echo "Creating build directory..."
-    mkdir build
+if [ ! -d "${BUILD_DIR}" ]; then
+    echo "Creating build directory ${BUILD_DIR}..."
+    mkdir "${BUILD_DIR}"
 fi
 
-cd build || exit 1
+cd "${BUILD_DIR}" || exit 1
 
 # Configure on first use, and again if the cache holds another build type (e.g. a Debug
 # configuration left in this directory), so runs always use the optimized build
