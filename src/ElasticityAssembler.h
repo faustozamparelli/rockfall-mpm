@@ -238,11 +238,4 @@ public:
         const ElasticityDOFMapping& dof_map,
         int current_step = -1);
 
-    PenaltyTerms assemble_penalty_terms(
-        particles_t& p,
-        Eigen::VectorXd& displacement,
-        const ElasticityDOFMapping& dof_map,
-        const std::vector<std::array<double, 2>>& boundary_normals_per_particle,
-        int current_step = -1);
-
 };

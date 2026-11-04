@@ -8,7 +8,6 @@
 #include <map>
 #include <json.hpp>
 #include <particles.h>
-#include "BoundaryTracker.h"
 #include "DofMapping.h"
 #include "ElasticityAssembler.h"
 #include "RunConfig.h"
@@ -43,24 +42,13 @@ void export_data(const particles_t& ptcls,
                 bool export_grid = true);
 
 // Write one complete visualization frame for `step`: the particle and grid fields listed in the
-// config, plus the boundary edges when boundary tracking is enabled. Used both for the initial
-// state at start_step and for every exported step of the time loop, so the two always emit the
-// same set of files. Material constants (Young_p, Poisson_p, rho_p, Gc_p, ell0_p) are written
-// only in the initial frame.
+// config. Used both for the initial state at start_step and for every exported step of the
+// time loop, so the two always emit the same set of files. Material constants (Young_p,
+// Poisson_p, rho_p, Gc_p, ell0_p) are written only in the initial frame.
 void export_state(const particles_t& ptcls,
                   const std::map<std::string, std::vector<double>>& grid_vars,
                   const RunConfig& settings,
-                  int step,
-                  const std::vector<BoundaryEdge>& boundary_edges,
-                  const std::vector<std::array<double, 2>>& boundary_normals);
-
-// Export boundary edges (line cells) with edge length and normal for ParaView
-void export_boundary_vtp(const particles_t& ptcls,
-                         const std::vector<BoundaryEdge>& boundary_edges,
-                         const std::vector<std::array<double, 2>>& normals_per_particle,
-                         const std::string& dataDir,
-                         int time,
-                         const std::string& label = "time");
+                  int step);
 
 // Write a restart checkpoint: the full particle/grid/BC state needed to resume the run at
 // `step`, in the same JSON layout as an input DATA file (so a checkpoint can be fed straight

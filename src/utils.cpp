@@ -273,113 +273,6 @@ void export_data(const particles_t& ptcls,
     }
 }
 
-void export_boundary_vtp(const particles_t& ptcls,
-                         const std::vector<BoundaryEdge>& boundary_edges,
-                         const std::vector<std::array<double, 2>>& normals_per_particle,
-                         const std::string& dataDir,
-                         int time,
-                         const std::string& label) {
-    const std::string time_label = label.empty() ? std::to_string(time) : label + "_" + std::to_string(time);
-    const std::string filename = dataDir + "boundary_" + time_label + ".vtp";
-
-    std::ofstream outfile(filename);
-    if (!outfile.is_open()) {
-        std::cerr << "Warning: could not open boundary output file " << filename << std::endl;
-        return;
-    }
-
-    outfile << "<?xml version=\"1.0\"?>\n";
-    // compressor attribute added for zlib compression
-    outfile << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n";
-    outfile << "  <PolyData>\n";
-    outfile << "    <Piece NumberOfPoints=\"" << ptcls.num_particles
-            << "\" NumberOfVerts=\"0\" NumberOfLines=\"" << boundary_edges.size()
-            << "\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
-
-    std::vector<double> point_normals;
-    point_normals.reserve(ptcls.num_particles * 3);
-    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-        double nx = 0.0;
-        double ny = 0.0;
-        if (static_cast<std::size_t>(ip) < normals_per_particle.size()) {
-            nx = normals_per_particle[static_cast<std::size_t>(ip)][0];
-            ny = normals_per_particle[static_cast<std::size_t>(ip)][1];
-        }
-        point_normals.push_back(nx);
-        point_normals.push_back(ny);
-        point_normals.push_back(0.0);
-    }
-
-    outfile << "      <PointData>\n";
-    outfile << "        <DataArray type=\"Float64\" Name=\"boundary_normal\" NumberOfComponents=\"3\" format=\"binary\">"
-            << vtk_binary_payload(point_normals)
-            << "</DataArray>\n";
-    outfile << "      </PointData>\n";
-    outfile << "      <CellData>\n";
-
-    std::vector<double> lengths;
-    lengths.reserve(boundary_edges.size());
-    for (const auto& edge : boundary_edges) {
-        lengths.push_back(edge.length);
-    }
-    outfile << "        <DataArray type=\"Float64\" Name=\"length\" format=\"binary\">"
-            << vtk_binary_payload(lengths)
-            << "</DataArray>\n";
-
-    std::vector<double> normals;
-    normals.reserve(boundary_edges.size() * 3);
-    for (const auto& edge : boundary_edges) {
-        normals.push_back(edge.nx);
-        normals.push_back(edge.ny);
-        normals.push_back(0.0);
-    }
-    outfile << "        <DataArray type=\"Float64\" Name=\"normal\" NumberOfComponents=\"3\" format=\"binary\">"
-            << vtk_binary_payload(normals)
-            << "</DataArray>\n";
-    outfile << "      </CellData>\n";
-
-    outfile << "      <Points>\n";
-    std::vector<double> points;
-    points.reserve(ptcls.num_particles * 3);
-    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
-        points.push_back(ptcls.x[ip]);
-        points.push_back(ptcls.y[ip]);
-        points.push_back(0.0);
-    }
-    outfile << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"binary\">"
-            << vtk_binary_payload(points)
-            << "</DataArray>\n";
-    outfile << "      </Points>\n";
-
-    outfile << "      <Lines>\n";
-    std::vector<int64_t> connectivity;
-    connectivity.reserve(boundary_edges.size() * 2);
-    for (const auto& edge : boundary_edges) {
-        connectivity.push_back(static_cast<int64_t>(edge.id0));
-        connectivity.push_back(static_cast<int64_t>(edge.id1));
-    }
-    outfile << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"binary\">"
-            << vtk_binary_payload(connectivity)
-            << "</DataArray>\n";
-
-    std::vector<int64_t> offsets;
-    offsets.reserve(boundary_edges.size());
-    for (std::size_t e = 0; e < boundary_edges.size(); ++e) {
-        offsets.push_back(static_cast<int64_t>(2 * (e + 1)));
-    }
-    outfile << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"binary\">"
-            << vtk_binary_payload(offsets)
-            << "</DataArray>\n";
-    outfile << "      </Lines>\n";
-
-    outfile << "    </Piece>\n";
-    outfile << "  </PolyData>\n";
-    outfile << "</VTKFile>\n";
-
-    outfile.close();
-    std::cout << "Exported boundary data to " << filename << std::endl;
-}
-
 // TimingBreakdown implementation
 void TimingBreakdown::add(const std::string& label, double value_seconds) {
     seconds_by_label[label] += value_seconds;
@@ -723,9 +616,7 @@ double compute_load_path_force(const particles_t& ptcls,
 void export_state(const particles_t& ptcls,
                   const std::map<std::string, std::vector<double>>& grid_vars,
                   const RunConfig& settings,
-                  int step,
-                  const std::vector<BoundaryEdge>& boundary_edges,
-                  const std::vector<std::array<double, 2>>& boundary_normals) {
+                  int step) {
     // Material constants do not change during a run: write them only in the initial frame
     static const std::set<std::string> constant_fields = {
         "Young_p", "Poisson_p", "rho_p", "Gc_p", "Gc_II_p", "ell0_p"};
@@ -740,11 +631,6 @@ void export_state(const particles_t& ptcls,
     export_data(ptcls, grid_vars, settings.output_dir, step, "time",
                 particle_fields, settings.particle_export_format,
                 settings.grid_fields_to_export, true);
-
-    if (settings.enable_boundary_tracking) {
-        export_boundary_vtp(ptcls, boundary_edges, boundary_normals,
-                            settings.output_dir, step, "time");
-    }
 }
 
 // ---------------------------------------------------------------------------

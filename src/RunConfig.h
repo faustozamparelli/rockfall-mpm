@@ -56,7 +56,6 @@ struct RunConfig {
     bool is_phase_field{};
     bool is_elasticity{};
     bool is_plane_stress{};
-    bool enable_boundary_tracking{};
     // false = stationary (quasi-static), true = transient (dynamic)
     bool is_transient{};
     double dt{};   // time step size, only used if is_transient = true
@@ -90,8 +89,6 @@ struct RunConfig {
     int restart_window_every{};      // cadence inside [tstart, tstop]; 1 = every step
     int restart_every_step_tstart{};
     int restart_every_step_tstop{};
-
-    double boundary_alpha{};
 
     double elasticity_diag_reg{};    // regularization added to every K_el diagonal entry
     double phasefield_diag_reg{};    // regularization added to every K_ph diagonal entry
@@ -157,13 +154,13 @@ struct RunConfig {
 // (data_dir / output_dir are intentionally absent: they are derived, not configured.)
 inline const std::vector<std::string>& required_config_keys() {
     static const std::vector<std::string> keys = {
-        "is_phase_field", "is_elasticity", "is_plane_stress", "enable_boundary_tracking",
+        "is_phase_field", "is_elasticity", "is_plane_stress",
         "is_transient", "dt", "flip_weight",
         "load_direction", "particle_export_format", "particle_fields_to_export",
         "grid_fields_to_export", "data_file", "isMPM", "n_time_it", "n_ext_it", "n_int_it",
         "export_every_steps", "export_window_every", "export_every_step_tstart",
         "export_every_step_tstop", "restart_every_steps", "restart_window_every",
-        "restart_every_step_tstart", "restart_every_step_tstop", "boundary_alpha",
+        "restart_every_step_tstart", "restart_every_step_tstop",
         "elasticity_diag_reg", "phasefield_diag_reg", "tol_ph", "tol_el", "start_step",
         "update_particle_volume", "k_p_override", "gravity_ramp_steps",
         "min_nodal_volume_frac", "freeze_history", "water_pressure"
@@ -188,7 +185,6 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("is_phase_field").get_to(s.is_phase_field);
     j.at("is_elasticity").get_to(s.is_elasticity);
     j.at("is_plane_stress").get_to(s.is_plane_stress);
-    j.at("enable_boundary_tracking").get_to(s.enable_boundary_tracking);
     j.at("is_transient").get_to(s.is_transient);
     j.at("dt").get_to(s.dt);
     j.at("flip_weight").get_to(s.flip_weight);
@@ -219,7 +215,6 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("restart_window_every").get_to(s.restart_window_every);
     j.at("restart_every_step_tstart").get_to(s.restart_every_step_tstart);
     j.at("restart_every_step_tstop").get_to(s.restart_every_step_tstop);
-    j.at("boundary_alpha").get_to(s.boundary_alpha);
     j.at("elasticity_diag_reg").get_to(s.elasticity_diag_reg);
     j.at("phasefield_diag_reg").get_to(s.phasefield_diag_reg);
     j.at("tol_ph").get_to(s.tol_ph);

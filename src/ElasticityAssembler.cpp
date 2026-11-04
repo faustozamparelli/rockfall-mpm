@@ -1198,19 +1198,6 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
     const ElasticityDOFMapping& dof_map,
     int current_step) {
 
-    const std::vector<std::array<double, 2>> no_boundary_normals;
-    return assemble_penalty_terms(p, displacement, dof_map, no_boundary_normals, current_step);
-}
-
-
-//Assemble penalty terms for Dirichlet conditions
-ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
-    particles_t& p,
-    Eigen::VectorXd& displacement,
-    const ElasticityDOFMapping& dof_map,
-    const std::vector<std::array<double, 2>>& boundary_normals_per_particle,
-    int current_step) {
-
     // Global penalty contributions in DOF ordering (free rows only):
     // - f_ext_penalty = Bp^T * bc
     // - f_int_penalty = Bp^T * Bp * u
@@ -1240,8 +1227,6 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
     const auto& bc_x_pp = p.dprops.at("weak_bc_x_penalty_param");
     const auto& bc_y_pp = p.dprops.at("weak_bc_y_penalty_param");
 
-    const bool has_last_input = !boundary_normals_per_particle.empty();
-
     for (idx_t pid = 0; pid < p.num_particles; ++pid) {
         if (isweak_bc_x[pid] == 0 && isweak_bc_y[pid] == 0) {
             continue; // No weak BC for this particle
@@ -1254,22 +1239,8 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
         double x_p = p.x[pid];
         double y_p = p.y[pid];
 
-        double bc_x_val_p, bc_y_val_p;
-        double bc_y_val_in = bc_y_val[pid];
-
-        if (has_last_input) {
-            // get boundary normal for this particle
-            double nx_p = boundary_normals_per_particle[pid][0];
-            double ny_p = boundary_normals_per_particle[pid][1];
-
-            // compose the two weak bcvals and reorient according to the boundary normal, if provided
-            bc_x_val_p = bc_x_val[pid] * nx_p + bc_y_val_in * ny_p;
-            bc_y_val_p = -bc_x_val[pid] * ny_p + bc_y_val_in * nx_p;
-        } else {
-            // otherwise use the provided weak bcvals directly
-            bc_x_val_p = bc_x_val[pid];
-            bc_y_val_p =bc_y_val_in;
-        }
+        double bc_x_val_p = bc_x_val[pid];
+        double bc_y_val_p = bc_y_val[pid];
 
         double penalty_x = bc_x_pp[pid];
         double penalty_y = bc_y_pp[pid];

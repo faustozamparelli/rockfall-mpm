@@ -18,7 +18,6 @@
 #include "ElasticityAssembler.h"
 #include "LinearSolver.h"
 #include "PhaseFieldAssembler.h"
-#include "BoundaryTracker.h"
 #include "utils.h"
 #include "RunConfig.h"
 
@@ -43,7 +42,6 @@ int main(int argc, char** argv) {
     } catch (const std::exception&) {
         return 1;   // resolve_run_settings already reported the specific error
     }
-    BoundaryTracker boundary_tracker;
 
     
     /*=================================================
@@ -108,19 +106,10 @@ int main(int argc, char** argv) {
         bc_info_val = jfile["node_info_val"].get<std::map<std::string, std::vector<double>>>();
     }
 
-    // 1e) Track boundary edges using alpha-shape and compute normals (optional)
-    std::vector<BoundaryEdge> boundary_edges;
-    std::vector<std::array<double, 2>> boundary_normals_per_particle;
-    if (settings.enable_boundary_tracking) {
-        boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-        boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
-    }
+    // 1e) Export initial conditions to paraview (time = start_step)
+    export_state(ptcls, grid_vars, settings, settings.start_step);
 
-    // 1f) Export initial conditions to paraview (time = start_step)
-    export_state(ptcls, grid_vars, settings, settings.start_step,
-                 boundary_edges, boundary_normals_per_particle);
-
-    //  1g) create instance of assemblers and linear solver
+    //  1f) create instance of assemblers and linear solver
     ElasticityAssembler EL_assembler;
     PhaseFieldAssembler PF_assembler;
     LinearSolver linear_solver;
@@ -310,9 +299,8 @@ int main(int argc, char** argv) {
                     }
 
                     // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                    auto [F_ext_penalty, F_int_penalty, K_penalty, K_penalty_fc] = settings.enable_boundary_tracking
-                        ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
-                        : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
+                    auto [F_ext_penalty, F_int_penalty, K_penalty, K_penalty_fc] =
+                        EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                     res_u += (F_ext_penalty - F_int_penalty);
 
                     for (int int_it = 0; int_it < settings.n_int_it; ++int_it) {
@@ -373,9 +361,8 @@ int main(int argc, char** argv) {
                         res_u.segment(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y, EL_dof_map.ndir.x + EL_dof_map.ndir.y).setZero();
 
                         // assemble penalty terms for weak Dirichlet boundary conditions and add to residual
-                        auto [f_ext_penalty, f_int_penalty, K_penalty, K_penalty_fc] = settings.enable_boundary_tracking
-                            ? EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, boundary_normals_per_particle, current_step)
-                            : EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
+                        auto [f_ext_penalty, f_int_penalty, K_penalty, K_penalty_fc] =
+                            EL_assembler.assemble_penalty_terms(ptcls, Du, EL_dof_map, current_step);
                         res_u += (f_ext_penalty - f_int_penalty);
 
                         add_timing("elasticity_state_update", t_update_start);
@@ -781,15 +768,6 @@ int main(int argc, char** argv) {
             add_timing("particle_position_update", t_stepper_start);
         }
 
-        // Track boundary edges using alpha-shape and compute normals (optional)
-        if (settings.enable_boundary_tracking) {
-            const auto t_boundary_start = clock::now();
-            boundary_edges = boundary_tracker.track_outer_boundary_edges(ptcls, settings.boundary_alpha);
-            boundary_normals_per_particle = boundary_tracker.get_normals_per_particle(ptcls, boundary_edges);
-            add_timing("boundary_tracking", t_boundary_start);
-            std::cout << "  Boundary edges (alpha-shape): " << boundary_edges.size() << std::endl;
-        }
-      
         // Export simulation results for visualization:
         // Inside [tstart, tstop] use export_window_every cadence; outside use export_every_steps.
         double t_io_export_s = 0.0;
@@ -800,8 +778,7 @@ int main(int argc, char** argv) {
 
         if (export_now) {
             const auto t_io_export_start = clock::now();
-            export_state(ptcls, grid_vars, settings, current_step,
-                         boundary_edges, boundary_normals_per_particle);
+            export_state(ptcls, grid_vars, settings, current_step);
             const auto t_io_export_end = clock::now();
             t_io_export_s = sec(t_io_export_end - t_io_export_start).count();
         }
