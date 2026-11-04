@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(TWINFALL VERSION 1.0 LANGUAGES CXX)
+project(TWINFALL VERSION 1.0 LANGUAGES C CXX)
 
 # --- Export compile commands for IntelliSense ---
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -19,12 +19,15 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # --- Add Eigen library ---
 add_subdirectory(external/eigen)
 find_package(ZLIB REQUIRED)
-find_package(SuiteSparse QUIET)
 
-find_path(SUITESPARSE_INCLUDE_DIR NAMES umfpack.h PATH_SUFFIXES suitesparse)
-if (SUITESPARSE_INCLUDE_DIR)
-    include_directories(${SUITESPARSE_INCLUDE_DIR})
+# --- SuiteSparse and OpenBLAS, built by external/build_deps.sh ---
+set(DEPS_PREFIX ${PROJECT_SOURCE_DIR}/external/install)
+if(NOT EXISTS ${DEPS_PREFIX}/lib/cmake/UMFPACK/UMFPACKConfig.cmake)
+    message(FATAL_ERROR "Dependencies not built. Run: ./external/build_deps.sh")
 endif()
+list(PREPEND CMAKE_PREFIX_PATH ${DEPS_PREFIX})
+find_package(UMFPACK REQUIRED CONFIG)
+find_package(CHOLMOD REQUIRED CONFIG)
 
 # --- Include directories ---
 include_directories(
@@ -73,14 +76,4 @@ add_executable(${PROJECT_NAME} ${MAIN_FILE} ${SOLVER_SOURCES} ${LIB_SOURCES})
 target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
 target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
 
-if (TARGET SuiteSparse::umfpack)
-    target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::umfpack)
-else()
-    target_link_libraries(${PROJECT_NAME} PRIVATE umfpack amd colamd suitesparseconfig)
-endif()
-
-if (TARGET SuiteSparse::cholmod)
-    target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::cholmod)
-else()
-    target_link_libraries(${PROJECT_NAME} PRIVATE cholmod)
-endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)

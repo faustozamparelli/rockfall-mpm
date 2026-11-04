@@ -7,3 +7,11 @@
 [submodule "external/eigen"]
 	path = external/eigen
 	url = https://gitlab.com/libeigen/eigen.git
+[submodule "external/SuiteSparse"]
+	path = external/SuiteSparse
+	url = https://github.com/DrTimothyAldenDavis/SuiteSparse.git
+	shallow = true
+[submodule "external/OpenBLAS"]
+	path = external/OpenBLAS
+	url = https://github.com/OpenMathLib/OpenBLAS.git
+	shallow = true
