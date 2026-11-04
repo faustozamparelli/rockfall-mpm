@@ -1,6 +1,7 @@
 #include "PhaseFieldAssembler.h"
 #include <iostream>
 #include <algorithm>
+#include <array>
 
 PhaseFieldAssembler::PhaseFieldAssembler() {
 }
@@ -71,47 +72,56 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
     double diag_reg
 ){
 
+    const auto& V_p = p.dprops.at("V_p");
+    const auto& ell0_p = p.dprops.at("ell0_p");
+    const auto& k_p = p.dprops.at("k_p");
+    const auto& H_I = history_state ? history_state->h_I : p.dprops.at("H_I_p");
+    const auto& H_II = history_state ? history_state->h_II : p.dprops.at("H_II_p");
+    const auto& Gc_p = p.dprops.at("Gc_p");
+    const auto& Gc_II_p = p.dprops.at("Gc_II_p");
+
+    // Particles in a cell share the same 16 entries: sum them per cell, emit triplets once
+    const idx_t num_cells = p.grid.num_rows() * p.grid.num_cols();
+    std::vector<std::array<double, 16>> K_cell(num_cells);
+    std::vector<char> cell_used(num_cells, 0);
+
+    for (idx_t ip = 0; ip < p.num_particles; ++ip) {
+        const double l0 = ell0_p[ip];
+        const double F_p = 4.0 * l0 * (1.0 - k_p[ip]) * (H_I[ip] / Gc_p[ip] + H_II[ip] / Gc_II_p[ip]) + 1.0;
+        const double grad_coef = 4.0 * l0 * l0;
+
+        const idx_t c = p.ptcl_to_grd[ip];
+        const auto icell = p.grid[c];
+        double N[4], dNdx[4], dNdy[4];
+        for (int i = 0; i < 4; ++i) {
+            N[i] = icell.shp(p.x[ip], p.y[ip], i);
+            dNdx[i] = icell.shg(p.x[ip], p.y[ip], 0, i);
+            dNdy[i] = icell.shg(p.x[ip], p.y[ip], 1, i);
+        }
+
+        auto& Ke = K_cell[c];
+        cell_used[c] = 1;
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                Ke[4 * i + j] += (F_p * N[i] * N[j]
+                                  + grad_coef * (dNdx[i] * dNdx[j] + dNdy[i] * dNdy[j])) * V_p[ip];
+            }
+        }
+    }
+
     std::vector<Eigen::Triplet<double>> mat_triplets;
-    mat_triplets.reserve(p.num_particles * 16);
-
-    for (idx_t ip=0; ip<p.num_particles; ++ip){
-        // get all the particle properties
-        double x_p = p.x[ip];                        // Particle x-coordinate
-        double y_p = p.y[ip];                        // Particle y-coordinate
-        double Omega_p = p.dprops.at("V_p")[ip];     // Particle volume (material volume for integration)
-        double l0_p = p.dprops.at("ell0_p")[ip];     // Characteristic length scale for phase field
-        
-        double k_p = p.dprops.at("k_p")[ip];     // phase field parameter k
-        // mode I / mode II parts of the history field
-        double H_I_p = history_state ? history_state->h_I[ip] : p.dprops.at("H_I_p")[ip];
-        double H_II_p = history_state ? history_state->h_II[ip] : p.dprops.at("H_II_p")[ip];
-        double Gc_p = p.dprops.at("Gc_p")[ip];         // mode I critical energy release rate
-        double Gc_II_p = p.dprops.at("Gc_II_p")[ip];   // mode II critical energy release rate
-
-        double F_p;
-        F_p = 4.0 * l0_p * (1.0 - k_p) * (H_I_p / Gc_p + H_II_p / Gc_II_p) + 1.0;
-
-        auto icell = p.grid[p.ptcl_to_grd[ip]];
-        for (int inode = 0; inode < 4; ++inode) {
-            for (int jnode = 0; jnode < 4; ++jnode) {
-                double N_I = icell.shp(x_p, y_p, inode);
-                double N_J = icell.shp(x_p, y_p, jnode);
-                
-                // Shape function gradients at particle location
-                double dNI_dx = icell.shg(x_p, y_p, 0, inode);  // ∂N_I/∂x
-                double dNI_dy = icell.shg(x_p, y_p, 1, inode);  // ∂N_I/∂y
-                double dNJ_dx = icell.shg(x_p, y_p, 0, jnode);  // ∂N_J/∂x
-                double dNJ_dy = icell.shg(x_p, y_p, 1, jnode);  // ∂N_J/∂y
-                
-                double k_IJ_p = (F_p * N_J * N_I + 4.0 * l0_p * l0_p * 
-                               (dNJ_dx * dNI_dx + dNJ_dy * dNI_dy)) * Omega_p;
-                
-                if (std::abs(k_IJ_p) > 1e-15) {
-                    idx_t row_dof = dof_map.pivot[icell.gt(inode)];
-                    idx_t col_dof = dof_map.pivot[icell.gt(jnode)];
-                    if (row_dof > 0 && col_dof > 0) {
-                        mat_triplets.emplace_back(row_dof - 1, col_dof - 1, k_IJ_p);
-                    }
+    mat_triplets.reserve(16 * num_cells + (diag_reg != 0.0 ? dof_map.total_size : 0));
+    for (idx_t c = 0; c < num_cells; ++c) {
+        if (!cell_used[c]) continue;
+        const auto icell = p.grid[c];
+        for (int i = 0; i < 4; ++i) {
+            const idx_t row_dof = dof_map.pivot[icell.gt(i)];
+            if (row_dof <= 0) continue;
+            for (int j = 0; j < 4; ++j) {
+                const idx_t col_dof = dof_map.pivot[icell.gt(j)];
+                const double k_IJ = K_cell[c][4 * i + j];
+                if (col_dof > 0 && std::abs(k_IJ) > 1e-15) {
+                    mat_triplets.emplace_back(row_dof - 1, col_dof - 1, k_IJ);
                 }
             }
         }

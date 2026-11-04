@@ -854,8 +854,14 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
     const auto t_total_start = clock::now();
     const auto& V_p = p.dprops.at("V_p");
 
+    // Particles in a cell share the same 64 entries: sum them per cell, emit triplets once.
+    // Local order per node: x, y
+    const idx_t num_cells = p.grid.num_rows() * p.grid.num_cols();
+    std::vector<std::array<double, 64>> K_cell(num_cells);
+    std::vector<char> cell_used(num_cells, 0);
+
     std::vector<Eigen::Triplet<double>> mat_triplets;
-    mat_triplets.reserve(p.num_particles * 64);
+    mat_triplets.reserve(num_cells * 64 + dof_map.total_size);
     std::vector<Eigen::Triplet<double>> fc_triplets;
 
     auto add_coeff = [&](idx_t row, idx_t col, double value) {
@@ -880,9 +886,7 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
         const double D21 = D(2,1);
         const double D22 = D(2,2);
 
-        // Precompute D * B_j(:,x/y) and active DOFs for j-nodes once per particle
-        std::array<idx_t, 4> x_jdof_arr;
-        std::array<idx_t, 4> y_jdof_arr;
+        // Precompute D * B_j(:,x/y) for j-nodes once per particle
         std::array<double, 4> d_bjx0_arr;
         std::array<double, 4> d_bjx1_arr;
         std::array<double, 4> d_bjx2_arr;
@@ -891,11 +895,7 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
         std::array<double, 4> d_bjy2_arr;
 
         for (int j = 0; j < 4; ++j) {
-            idx_t jnode = particle_Bmatrices[ip][j].node;
             const auto& B_j = particle_Bmatrices[ip][j].matrix;
-
-            x_jdof_arr[j] = dof_map.pivot.x[jnode];
-            y_jdof_arr[j] = dof_map.pivot.y[jnode];
 
             const double bjx0 = B_j(0,0);
             const double bjx1 = B_j(1,0);
@@ -911,10 +911,12 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
             d_bjy1_arr[j] = D10*bjy0 + D11*bjy1 + D12*bjy2;
             d_bjy2_arr[j] = D20*bjy0 + D21*bjy1 + D22*bjy2;
         }
-        
-        // Compute element stiffness matrix contributions
+
+        const idx_t c = p.ptcl_to_grd[ip];
+        auto& Ke = K_cell[c];
+        cell_used[c] = 1;
+
         for (int i = 0; i < 4; ++i) {
-            idx_t inode = particle_Bmatrices[ip][i].node;
             const auto& B_i = particle_Bmatrices[ip][i].matrix;
 
             const double bix0 = B_i(0,0);
@@ -924,8 +926,30 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
             const double biy1 = B_i(1,1);
             const double biy2 = B_i(2,1);
 
-            const idx_t x_idof = dof_map.pivot.x[inode];
-            const idx_t y_idof = dof_map.pivot.y[inode];
+            for (int j = 0; j < 4; ++j) {
+                Ke[8 * 2*i + 2*j]             += (bix0*d_bjx0_arr[j] + bix1*d_bjx1_arr[j] + bix2*d_bjx2_arr[j]) * volume_p;
+                Ke[8 * 2*i + 2*j + 1]         += (bix0*d_bjy0_arr[j] + bix1*d_bjy1_arr[j] + bix2*d_bjy2_arr[j]) * volume_p;
+                Ke[8 * (2*i + 1) + 2*j]       += (biy0*d_bjx0_arr[j] + biy1*d_bjx1_arr[j] + biy2*d_bjx2_arr[j]) * volume_p;
+                Ke[8 * (2*i + 1) + 2*j + 1]   += (biy0*d_bjy0_arr[j] + biy1*d_bjy1_arr[j] + biy2*d_bjy2_arr[j]) * volume_p;
+            }
+        }
+    }
+
+    for (idx_t c = 0; c < num_cells; ++c) {
+        if (!cell_used[c]) continue;
+        const auto icell = p.grid[c];
+        const auto& Ke = K_cell[c];
+
+        std::array<idx_t, 4> x_jdof_arr;
+        std::array<idx_t, 4> y_jdof_arr;
+        for (int j = 0; j < 4; ++j) {
+            x_jdof_arr[j] = dof_map.pivot.x[icell.gt(j)];
+            y_jdof_arr[j] = dof_map.pivot.y[icell.gt(j)];
+        }
+
+        for (int i = 0; i < 4; ++i) {
+            const idx_t x_idof = x_jdof_arr[i];
+            const idx_t y_idof = y_jdof_arr[i];
             const bool x_active = (x_idof > 0);
             const bool y_active = (y_idof > 0);
 
@@ -939,15 +963,9 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
             for (int j = 0; j < 4; ++j) {
                 const idx_t x_jdof = x_jdof_arr[j];
                 const idx_t y_jdof = y_jdof_arr[j];
-                const double d_bjx0 = d_bjx0_arr[j];
-                const double d_bjx1 = d_bjx1_arr[j];
-                const double d_bjx2 = d_bjx2_arr[j];
-                const double d_bjy0 = d_bjy0_arr[j];
-                const double d_bjy1 = d_bjy1_arr[j];
-                const double d_bjy2 = d_bjy2_arr[j];
 
                 if (x_active) {
-                    const double K_ij_xx = (bix0*d_bjx0 + bix1*d_bjx1 + bix2*d_bjx2) * volume_p;
+                    const double K_ij_xx = Ke[8 * 2*i + 2*j];
                     if (x_jdof > 0) {
                         add_coeff(x_row, x_jdof - 1, K_ij_xx);
                     } else if (x_jdof < 0) {
@@ -956,7 +974,7 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
                         add_fc_coeff(x_row, dir_col, K_ij_xx);
                     }
 
-                    const double K_ij_xy = (bix0*d_bjy0 + bix1*d_bjy1 + bix2*d_bjy2) * volume_p;
+                    const double K_ij_xy = Ke[8 * 2*i + 2*j + 1];
                     if (y_jdof > 0) {
                         add_coeff(x_row, dof_map.ndofs.x + y_jdof - 1, K_ij_xy);
                     } else if (y_jdof < 0) {
@@ -966,7 +984,7 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
                 }
 
                 if (y_active) {
-                    const double K_ij_yx = (biy0*d_bjx0 + biy1*d_bjx1 + biy2*d_bjx2) * volume_p;
+                    const double K_ij_yx = Ke[8 * (2*i + 1) + 2*j];
                     if (x_jdof > 0) {
                         add_coeff(y_row, x_jdof - 1, K_ij_yx);
                     } else if (x_jdof < 0) {
@@ -974,7 +992,7 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
                         add_fc_coeff(y_row, dir_col, K_ij_yx);
                     }
 
-                    const double K_ij_yy = (biy0*d_bjy0 + biy1*d_bjy1 + biy2*d_bjy2) * volume_p;
+                    const double K_ij_yy = Ke[8 * (2*i + 1) + 2*j + 1];
                     if (y_jdof > 0) {
                         add_coeff(y_row, dof_map.ndofs.x + y_jdof - 1, K_ij_yy);
                     } else if (y_jdof < 0) {
@@ -983,7 +1001,6 @@ std::pair<Eigen::SparseMatrix<double>, Eigen::SparseMatrix<double>> ElasticityAs
                     }
                 }
             }
-
         }
     }
     const auto t_element_end = clock::now();

@@ -274,6 +274,19 @@ fi
 echo "Building (incremental)..."
 cmake --build .
 
+# Project-local OpenBLAS, if present and loadable (system BLAS is left untouched)
+OPENBLAS_DIR="${SCRIPT_DIR}/external/openblas"
+if [[ -d "${OPENBLAS_DIR}" ]]; then
+    if LD_LIBRARY_PATH="${OPENBLAS_DIR}" ldd ./TWINFALL | grep -q "not found"; then
+        echo "Warning: ${OPENBLAS_DIR} does not load here, using the system BLAS."
+    else
+        export LD_LIBRARY_PATH="${OPENBLAS_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+fi
+# More BLAS threads are slower on our 2D matrices
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
 echo "Build successful! Running TWINFALL..."
 if [[ "${USE_INTERNAL_DEFAULTS}" == true ]]; then
     ./TWINFALL --config="${CONFIG_FILE}"

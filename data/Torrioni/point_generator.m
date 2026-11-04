@@ -10,36 +10,40 @@ addpath(genpath(fullfile(fileparts(mfilename('fullpath')), '..', '..', 'MeshTool
 %% =============================================================================
 
 script_dir = fileparts(mfilename('fullpath'));
+geometry_dir = fullfile(script_dir, 'archive/rialba');
 
-% Boundary polygon from domain.txt: header line "x y", then one vertex per row,
-% ordered along the boundary, last row repeating the first
-P_domain = readmatrix(fullfile(script_dir, 'domain.txt'), 'NumHeaderLines', 1);
-if isequal(P_domain(1,:), P_domain(end,:))
-    P_domain(end,:) = [];
+% Boundary polygon from domain.txt
+full_domain_coords = readmatrix(fullfile(geometry_dir, 'domain.txt'), 'NumHeaderLines', 1);
+if isequal(full_domain_coords(1,:), full_domain_coords(end,:))
+    full_domain_coords(end,:) = [];
 end
 
-% Optional truncation of the domain to save DOFs, in the same coordinates as domain.txt
-% (before the origin shift). Inf / -Inf = no cut. The cut lines become the new bottom
-% and right edges, so the shift below puts them on grid lines and the strong BCs follow.
-% Keep the bottom cut well below the soft layer (layer bottom ~ -111 at x = -100,
-% ~ -116 at x = -180) and check the stresses under the towers against an uncut run.
-DOMAIN_CUT = struct('y_bottom', -140, 'x_right', Inf);
+% Material regions from regions.txt: header line "x y material piece", then the polygon
+% vertices. Each piece is one polygon, several pieces can share a material.
+regions_data = readmatrix(fullfile(geometry_dir, 'regions.txt'), 'NumHeaderLines', 1);
 
-if isfinite(DOMAIN_CUT.y_bottom) || isfinite(DOMAIN_CUT.x_right)
-    full_area = polyarea(P_domain(:,1), P_domain(:,2));
-    x_lo = min(P_domain(:,1)) - 1;
-    y_hi = max(P_domain(:,2)) + 1;
-    y_lo = max(DOMAIN_CUT.y_bottom, min(P_domain(:,2)) - 1);
-    x_hi = min(DOMAIN_CUT.x_right,  max(P_domain(:,1)) + 1);
-    cut_box = polyshape([x_lo x_hi x_hi x_lo], [y_lo y_lo y_hi y_hi]);
-    clipped = intersect(polyshape(P_domain, 'Simplify', false), cut_box);
-    if clipped.NumRegions ~= 1
-        error('Domain cut leaves %d separate regions; move the cut lines', clipped.NumRegions);
-    end
-    P_domain = clipped.Vertices;
-    fprintf('Domain cut (y_bottom = %g, x_right = %g): area %.0f -> %.0f m^2\n', ...
-        DOMAIN_CUT.y_bottom, DOMAIN_CUT.x_right, full_area, polyarea(P_domain(:,1), P_domain(:,2)));
-end
+% % Optional truncation of the domain to save DOFs, in the same coordinates as domain.txt
+% % (before the origin shift). Inf / -Inf = no cut. The cut lines become the new bottom
+% % and right edges, so the shift below puts them on grid lines and the strong BCs follow.
+% % Keep the bottom cut well below the soft layer (layer bottom ~ -111 at x = -100,
+% % ~ -116 at x = -180) and check the stresses under the towers against an uncut run.
+% DOMAIN_CUT = struct('y_bottom', Inf, 'x_right', Inf);
+% 
+% if isfinite(DOMAIN_CUT.y_bottom) || isfinite(DOMAIN_CUT.x_right)
+%     full_area = polyarea(full_domain_coords(:,1), full_domain_coords(:,2));
+%     x_lo = min(full_domain_coords(:,1)) - 1;
+%     y_hi = max(full_domain_coords(:,2)) + 1;
+%     y_lo = max(DOMAIN_CUT.y_bottom, min(full_domain_coords(:,2)) - 1);
+%     x_hi = min(DOMAIN_CUT.x_right,  max(full_domain_coords(:,1)) + 1);
+%     cut_box = polyshape([x_lo x_hi x_hi x_lo], [y_lo y_lo y_hi y_hi]);
+%     clipped = intersect(polyshape(full_domain_coords, 'Simplify', false), cut_box);
+%     if clipped.NumRegions ~= 1
+%         error('Domain cut leaves %d separate regions; move the cut lines', clipped.NumRegions);
+%     end
+%     full_domain_coords = clipped.Vertices;
+%     fprintf('Domain cut (y_bottom = %g, x_right = %g): area %.0f -> %.0f m^2\n', ...
+%         DOMAIN_CUT.y_bottom, DOMAIN_CUT.x_right, full_area, polyarea(full_domain_coords(:,1), full_domain_coords(:,2)));
+% end
 
 cell_size = 1/3;
 gauss_points = 2;          % Gauss points in 1D formula
@@ -53,22 +57,41 @@ SEEDING = 'whole_cells';
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
 % slightly right of x = 0. The same shift must be applied to the fracture polylines.
-origin = min(P_domain, [], 1);
-width  = max(P_domain(:,1)) - origin(1);
-origin(1) = max(P_domain(:,1)) - ceil(width / cell_size) * cell_size;
-P_domain = P_domain - origin;
+origin = min(full_domain_coords, [], 1);
+width  = max(full_domain_coords(:,1)) - origin(1);
+origin(1) = max(full_domain_coords(:,1)) - ceil(width / cell_size) * cell_size;
+full_domain_coords = full_domain_coords - origin;
 
-RockDomain = region(P_domain(:,1).', P_domain(:,2).');
+FULL_DOMAIN = region(full_domain_coords(:,1).', full_domain_coords(:,2).');
+
+% One region per piece; pieces smaller than a cell are slivers and are dropped
+piece_ids = unique(regions_data(:,4));
+MATERIAL_REGIONS = struct('material', {}, 'domain', {});
+for k = 1:numel(piece_ids)
+    piece_rows = find(regions_data(:,4) == piece_ids(k));
+    P_piece = regions_data(piece_rows, 1:2) - origin;
+    if polyarea(P_piece(:,1), P_piece(:,2)) < cell_size^2
+        continue
+    end
+    MATERIAL_REGIONS(end+1) = struct('material', regions_data(piece_rows(1), 3), ...
+        'domain', region(P_piece(:,1).', P_piece(:,2).'));
+end
 
 figure
-RockDomain.draw
+FULL_DOMAIN.draw
+axis equal
+
+hold on
+for k = 1:numel(MATERIAL_REGIONS)
+    MATERIAL_REGIONS(k).domain.draw
+end
 axis equal
 
 % Cell centers covering the domain's bounding box, from the origin
 % up to the first multiple of cell_size beyond the domain
 % (tolerance: the right edge is a multiple of cell_size up to round-off)
-nx_cells = ceil(max(P_domain(:,1)) / cell_size - 1e-9);
-ny_cells = ceil(max(P_domain(:,2)) / cell_size - 1e-9);
+nx_cells = ceil(max(full_domain_coords(:,1)) / cell_size - 1e-9);
+ny_cells = ceil(max(full_domain_coords(:,2)) / cell_size - 1e-9);
 xc = cell_size/2 : cell_size : nx_cells*cell_size - cell_size/2;
 yc = cell_size/2 : cell_size : ny_cells*cell_size - cell_size/2;
 
@@ -107,20 +130,27 @@ gauss_weights = W(:);
 % Keep only points inside the boundary; apply the same mask to points and weights
 switch SEEDING
     case 'whole_cells'
-        in_cell = inpolygon(Xc, Yc, RockDomain.Borders.X, RockDomain.Borders.Y);
+        in_cell = inpolygon(Xc, Yc, FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y);
         inside  = repmat(in_cell, 1, nq);       % same layout as X, Y
         inside  = inside(:);
+        material_id = repmat(material_at(Xc, Yc, MATERIAL_REGIONS), 1, nq);
+        material_id = material_id(:);
     case 'gauss_points'
         inside = inpolygon(mat_points(:,1), mat_points(:,2), ...
-                           RockDomain.Borders.X, RockDomain.Borders.Y);
+                           FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y);
+        material_id = material_at(mat_points(:,1), mat_points(:,2), MATERIAL_REGIONS);
     otherwise
         error('Unknown SEEDING ''%s'' (use ''whole_cells'' or ''gauss_points'')', SEEDING);
 end
 mat_points    = mat_points(inside, :);
 gauss_weights = gauss_weights(inside);
+material_id   = material_id(inside);
 
 fprintf('Seeding: %dx%d cells, %d material points inside the domain\n', ...
     nx_cells, ny_cells, size(mat_points, 1));
+if any(material_id == 0)
+    error('%d material points fall outside every material region', sum(material_id == 0));
+end
 
 figure
 plot(mat_points(:,1), mat_points(:,2), '.', 'MarkerSize', 1);
@@ -128,9 +158,13 @@ axis equal
 
 
 
-% Material properties: Conglomerato di Rialba (kN-m-t units, E in kN/m^2)
-MATERIAL = struct(...
-    'conglomerate', struct('E', 2.94e7, 'nu', 0.27, 'rho', 2.6));   % E = 29.4 GPa; rho in t/m^3 (2600 kg/m^3)
+% Material properties, row k = material k of regions.txt (E in kN/m^2, rho in t/m^3)
+% PLACEHOLDERS: 'calcare di Gorno' and 'debris' are invented values, to be replaced
+MATERIAL = struct( ...
+    'name', {'calcare di Gorno', 'argillite', 'conglomerate', 'debris'}, ...
+    'E',    {2.0e7, 8.0e5, 2.94e7, 2.0e5}, ...
+    'nu',   {0.25, 0.24, 0.27, 0.30}, ...
+    'rho',  {2.6, 2.3, 2.6, 2.0});
 
 
 % Phase field parameters (for fracture mechanics) G is kN/m
@@ -148,19 +182,6 @@ FRACTURES = struct( ...
                 'fracture_torrione3-4.txt', 'fracture_torrione4-5.txt'}, ...
     'enabled', {true, true, true, true});
 
-% Softer layer: the band between two polylines (top and bottom limit of the layer).
-% Each file: header line "x y", then the vertices in order along the limit, in the
-% same coordinates as domain.txt. The two polylines are joined end to end into a closed
-% polygon, so they should run across the whole layer (ideally reaching or crossing the
-% domain boundary); their direction does not matter.
-% Particles inside the band get the LAYER properties instead of MATERIAL.conglomerate.
-% Argillite San Giovanni Bianco: E = 0.8 GPa, nu = 0.24, rho = 2300 kg/m^3
-LAYER = struct('enabled', true, ...
-    'file_top', 'layer_top.txt', 'file_bottom', 'layer_bottom.txt', ...
-    'E', 8.0e5, ...                                 % kN/m^2 (0.8 GPa)
-    'nu', 0.24, ...
-    'rho', 2.3);                                    % t/m^3
-
 % Strongly imposed boundary conditions (on grid nodes)
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true,...
     'fix_right_x', true, 'fix_right_y', false);
@@ -174,11 +195,11 @@ g=-9.81;                                % m/s^2
 %% =============================================================================
 %%                           COMPUTATION
 %% =============================================================================
-DOMAIN.max_x=max(RockDomain.Borders.X);
-DOMAIN.min_x=min(RockDomain.Borders.X);
+DOMAIN.max_x=max(FULL_DOMAIN.Borders.X);
+DOMAIN.min_x=min(FULL_DOMAIN.Borders.X);
 
-DOMAIN.max_y=max(RockDomain.Borders.Y);
-DOMAIN.min_y=min(RockDomain.Borders.Y);
+DOMAIN.max_y=max(FULL_DOMAIN.Borders.Y);
+DOMAIN.min_y=min(FULL_DOMAIN.Borders.Y);
 
 % Setup computational grid (with buffer zones). Cells are the seeding cells,
 % so the grid spacing is cell_size and particles sit at Gauss points of grid cells.
@@ -221,7 +242,7 @@ end
 fprintf('Strong BCs: %d bottom nodes, %d right nodes\n', sum(bottom_nodes), sum(right_nodes));
 
 figure
-plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
+plot(FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y, 'k-'); hold on
 plot(Xg(strong_bc_x==1), Yg(strong_bc_x==1), 'rs', 'MarkerSize', 3);
 axis equal; title('Nodes with strong BCs');
 
@@ -234,7 +255,7 @@ for k = 1:numel(FRACTURES)
     if ~FRACTURES(k).enabled
         continue
     end
-    P_crack = readmatrix(fullfile(script_dir, FRACTURES(k).file), 'NumHeaderLines', 1);
+    P_crack = readmatrix(fullfile(geometry_dir, FRACTURES(k).file), 'NumHeaderLines', 1);
     P_crack = P_crack - origin;
     FRACTURES(k).points = P_crack;
 
@@ -253,7 +274,7 @@ end
 fprintf('Initial history field: max H_0 = %.3e\n', max(H_init));
 
 figure
-plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
+plot(FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y, 'k-'); hold on
 seeded = H_init > 0;
 scatter(mat_points(seeded,1), mat_points(seeded,2), 4, H_init(seeded), 'filled');
 for k = find([FRACTURES.enabled])
@@ -261,39 +282,26 @@ for k = find([FRACTURES.enabled])
 end
 axis equal; colorbar; title('Initial history field H_0');
 
-% Per-particle material properties: conglomerate everywhere, LAYER inside the band
-E_p   = MATERIAL.conglomerate.E   * ones(size(mat_points, 1), 1);
-nu_p  = MATERIAL.conglomerate.nu  * ones(size(mat_points, 1), 1);
-rho_p = MATERIAL.conglomerate.rho * ones(size(mat_points, 1), 1);
+% Per-particle material properties from the region each particle belongs to
+E_p   = zeros(size(mat_points, 1), 1);
+nu_p  = zeros(size(mat_points, 1), 1);
+rho_p = zeros(size(mat_points, 1), 1);
 
-if LAYER.enabled
-    if isnan(LAYER.E)
-        error('Set LAYER.E (kN/m^2) before enabling the layer');
-    end
-    P_top = readmatrix(fullfile(script_dir, LAYER.file_top),    'NumHeaderLines', 1) - origin;
-    P_bot = readmatrix(fullfile(script_dir, LAYER.file_bottom), 'NumHeaderLines', 1) - origin;
+figure
+plot(FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y, 'k-', 'HandleVisibility', 'off'); hold on
+for m = unique(material_id).'
+    in_m = material_id == m;
+    E_p(in_m)   = MATERIAL(m).E;
+    nu_p(in_m)  = MATERIAL(m).nu;
+    rho_p(in_m) = MATERIAL(m).rho;
 
-    % Close the band as top polyline + bottom polyline walked backwards; flip the
-    % bottom one first if needed, so the closing segments do not cross each other
-    if norm(P_top(end,:) - P_bot(1,:)) < norm(P_top(end,:) - P_bot(end,:))
-        P_bot = flipud(P_bot);
-    end
-    P_layer = [P_top; flipud(P_bot)];
+    fprintf('Material %d (%s): %d particles (%.0f m^2) with E = %.3e kN/m^2\n', ...
+        m, MATERIAL(m).name, sum(in_m), sum(gauss_weights(in_m)), MATERIAL(m).E);
 
-    in_layer = inpolygon(mat_points(:,1), mat_points(:,2), P_layer(:,1), P_layer(:,2));
-    E_p(in_layer)   = LAYER.E;
-    nu_p(in_layer)  = LAYER.nu;
-    rho_p(in_layer) = LAYER.rho;
-
-    fprintf('Layer: %d particles (%.0f m^2) with E = %.3e kN/m^2\n', ...
-        sum(in_layer), sum(gauss_weights(in_layer)), LAYER.E);
-
-    figure
-    plot(RockDomain.Borders.X, RockDomain.Borders.Y, 'k-'); hold on
-    plot(mat_points(in_layer,1), mat_points(in_layer,2), '.', 'MarkerSize', 1);
-    plot(P_top(:,1), P_top(:,2), 'r-', P_bot(:,1), P_bot(:,2), 'b-');
-    axis equal; title('Softer layer (red: top, blue: bottom)');
+    plot(mat_points(in_m,1), mat_points(in_m,2), '.', 'MarkerSize', 1, ...
+        'DisplayName', MATERIAL(m).name);
 end
+axis equal; title('Materials'); legend;
 
 NP = size(mat_points, 1);
 fprintf('Generated %d material points\n', NP);
@@ -434,6 +442,15 @@ function [points, weights] = get_gauss_quadrature(n)
             weights = [w2; w1; 128/225; w1; w2];
         otherwise
             error('Gauss quadrature only supports 1-5 points');
+    end
+end
+
+function id = material_at(x, y, material_regions)
+    % Material of each point (x(i), y(i)); 0 if it lies in no region
+    id = zeros(size(x));
+    for k = 1:numel(material_regions)
+        R = material_regions(k);
+        id(inpolygon(x, y, R.domain.Borders.X, R.domain.Borders.Y)) = R.material;
     end
 end
 
