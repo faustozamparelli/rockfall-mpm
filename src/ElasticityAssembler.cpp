@@ -541,12 +541,16 @@ void ElasticityAssembler::compute_History_Field(
     const auto& Poisson_p = p.dprops.at("Poisson_p");
     const auto& k_p = p.dprops.at("k_p");
     auto& H_p = p.dprops["H_p"];
+    const auto& H_I_p = p.dprops.at("H_I_p");
+    const auto& H_II_p = p.dprops.at("H_II_p");
 
     const auto& eps_xx_p = strain_state.exx;
     const auto& eps_yy_p = strain_state.eyy;
     const auto& gamma_xy_p = strain_state.gxy;
 
     history_state.h.resize(p.num_particles);
+    history_state.h_I.resize(p.num_particles);
+    history_state.h_II.resize(p.num_particles);
 
     // Compute constitutive matrix for each particle
     for (idx_t ip = 0; ip < p.num_particles; ++ip) {
@@ -612,14 +616,20 @@ void ElasticityAssembler::compute_History_Field(
         // positive part of strain tensor
         Eigen::Matrix2d eps_plus = P * L * P.transpose();
         double trace2_plus = eps_plus(0,0)*eps_plus(0,0) + eps_plus(1,1)*eps_plus(1,1) + 2*eps_plus(0,1)*eps_plus(0,1);
-        // assemble tensile elastic energy density
-        double psi_el_plus=0.5*lambda*macaulay(trace)*macaulay(trace) + mu*trace2_plus;
+        // tensile elastic energy density, split into mode I (volumetric) and mode II parts
+        double psi_I = 0.5*lambda*macaulay(trace)*macaulay(trace);
+        double psi_II = mu*trace2_plus;
+        double psi_el_plus = psi_I + psi_II;
 
-        
+        // the components follow the maximum of the total (Zhang et al. 2017)
         if (psi_el_plus > H){
             history_state.h[ip] = psi_el_plus;
+            history_state.h_I[ip] = psi_I;
+            history_state.h_II[ip] = psi_II;
         } else {
             history_state.h[ip] = H;
+            history_state.h_I[ip] = H_I_p[ip];
+            history_state.h_II[ip] = H_II_p[ip];
         }
     }
 }

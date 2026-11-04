@@ -68,10 +68,14 @@ struct ParticleDefGradState {
 
 struct ParticleHistoryState {
         std::vector<double> h;
+        std::vector<double> h_I;    // mode I part of h, taken when h was last updated
+        std::vector<double> h_II;   // mode II part of h
 
         ParticleHistoryState() = default;
         explicit ParticleHistoryState(idx_t num_particles)
-                : h(num_particles, 0.0) {}
+                : h(num_particles, 0.0),
+                  h_I(num_particles, 0.0),
+                  h_II(num_particles, 0.0) {}
 };
 
 class ElasticityAssembler {

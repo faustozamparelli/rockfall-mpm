@@ -82,11 +82,14 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
         double l0_p = p.dprops.at("ell0_p")[ip];     // Characteristic length scale for phase field
         
         double k_p = p.dprops.at("k_p")[ip];     // phase field parameter k
-        double H_p = history_state ? history_state->h[ip] : p.dprops.at("H_p")[ip];  // history field H
-        double Gc_p = p.dprops.at("Gc_p")[ip];   // critical energy release rate Gc
+        // mode I / mode II parts of the history field
+        double H_I_p = history_state ? history_state->h_I[ip] : p.dprops.at("H_I_p")[ip];
+        double H_II_p = history_state ? history_state->h_II[ip] : p.dprops.at("H_II_p")[ip];
+        double Gc_p = p.dprops.at("Gc_p")[ip];         // mode I critical energy release rate
+        double Gc_II_p = p.dprops.at("Gc_II_p")[ip];   // mode II critical energy release rate
 
         double F_p;
-        F_p = (4.0 * l0_p * (1.0 - k_p) * H_p) / Gc_p + 1.0;
+        F_p = 4.0 * l0_p * (1.0 - k_p) * (H_I_p / Gc_p + H_II_p / Gc_II_p) + 1.0;
 
         auto icell = p.grid[p.ptcl_to_grd[ip]];
         for (int inode = 0; inode < 4; ++inode) {

@@ -332,8 +332,8 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
     }
     try {
         std::ifstream cfg_in(config_path);
-        nlohmann::json cfg_json;
-        cfg_in >> cfg_json;
+        // ignore_comments = true: config files may carry // and /* */ notes next to the keys
+        const nlohmann::json cfg_json = nlohmann::json::parse(cfg_in, nullptr, true, true);
         load_config(settings, cfg_json);
         std::cout << "Loaded configuration from: " << config_path << "\n";
     } catch (const std::exception& e) {

@@ -73,6 +73,14 @@ int main(int argc, char** argv) {
     if (ptcls.dprops.find("V0_p") == ptcls.dprops.end()) {
         ptcls.dprops["V0_p"] = ptcls.dprops.at("V_p");
     }
+    // Mixed-mode fields missing from older inputs: single-Gc model, existing H taken as mode I
+    if (ptcls.dprops.find("H_I_p") == ptcls.dprops.end()) {
+        ptcls.dprops["H_I_p"] = ptcls.dprops.at("H_p");
+        ptcls.dprops["H_II_p"].assign(ptcls.num_particles, 0.0);
+    }
+    if (ptcls.dprops.find("Gc_II_p") == ptcls.dprops.end()) {
+        ptcls.dprops["Gc_II_p"] = ptcls.dprops.at("Gc_p");
+    }
     // 1c.3) Water pressure: flag of the initial crack (seed of the wet region) and force fields
     if (settings.water_pressure) {
         const idx_t n_crack0 = ensure_initial_crack_flag(ptcls);
@@ -83,6 +91,7 @@ int main(int argc, char** argv) {
         }
         ptcls.dprops["f_w_x_p"].assign(ptcls.num_particles, 0.0);
         ptcls.dprops["f_w_y_p"].assign(ptcls.num_particles, 0.0);
+        ptcls.dprops["p_w_p"].assign(ptcls.num_particles, 0.0);
     }
 
 
@@ -426,6 +435,8 @@ int main(int argc, char** argv) {
                 // tensile energy of an undamaged body as if it were a damage history
                 if (settings.freeze_history || !settings.is_phase_field) {
                     history_state.h = ptcls.dprops.at("H_p");
+                    history_state.h_I = ptcls.dprops.at("H_I_p");
+                    history_state.h_II = ptcls.dprops.at("H_II_p");
                 } else {
                     EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
                 }
@@ -501,6 +512,8 @@ int main(int argc, char** argv) {
                                 ptcls.dprops["sigma_xy_p"][ip] = stress_state.sxy[ip];
 
                                 ptcls.dprops["H_p"][ip] = history_state.h[ip];
+                                ptcls.dprops["H_I_p"][ip] = history_state.h_I[ip];
+                                ptcls.dprops["H_II_p"][ip] = history_state.h_II[ip];
                             }
                     break;
                 }
@@ -610,6 +623,8 @@ int main(int argc, char** argv) {
             ParticleHistoryState history_state(ptcls.num_particles);
             if (settings.freeze_history || !settings.is_phase_field) {
                 history_state.h = ptcls.dprops.at("H_p");
+                history_state.h_I = ptcls.dprops.at("H_I_p");
+                history_state.h_II = ptcls.dprops.at("H_II_p");
             } else {
                 EL_assembler.compute_History_Field(ptcls, strain_state, settings.is_plane_stress, history_state);
             }
@@ -672,6 +687,8 @@ int main(int argc, char** argv) {
                 auto& sigma_yy_p = ptcls.dprops.at("sigma_yy_p");
                 auto& sigma_xy_p = ptcls.dprops.at("sigma_xy_p");
                 auto& H_p        = ptcls.dprops.at("H_p");
+                auto& H_I_p      = ptcls.dprops.at("H_I_p");
+                auto& H_II_p     = ptcls.dprops.at("H_II_p");
 
                 for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
                     if (particle_out_of_grid[ip]) {
@@ -693,6 +710,8 @@ int main(int argc, char** argv) {
                     sigma_xy_p[ip] = stress_state.sxy[ip];
 
                     H_p[ip] = history_state.h[ip];
+                    H_I_p[ip] = history_state.h_I[ip];
+                    H_II_p[ip] = history_state.h_II[ip];
                 }
             }
 
@@ -820,14 +839,14 @@ int main(int argc, char** argv) {
         const double t_step_total_s = sec(clock::now() - t_step_start).count();
         step_timing.add("time_step_total", t_step_total_s);
 
-        /*std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
+        std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
         step_timing.print_sorted("  (sorted by descending cost)");
 
         cumulative_timing.merge(step_timing);
         ++completed_steps;
         std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
         cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
-        */
+        
         append_step_timing_row(settings.output_dir, current_step,
                                settings.start_step, t_step_total_s);
 

@@ -728,7 +728,7 @@ void export_state(const particles_t& ptcls,
                   const std::vector<std::array<double, 2>>& boundary_normals) {
     // Material constants do not change during a run: write them only in the initial frame
     static const std::set<std::string> constant_fields = {
-        "Young_p", "Poisson_p", "rho_p", "Gc_p", "ell0_p"};
+        "Young_p", "Poisson_p", "rho_p", "Gc_p", "Gc_II_p", "ell0_p"};
     std::vector<std::string> particle_fields = settings.particle_fields_to_export;
     if (step != settings.start_step) {
         particle_fields.erase(
@@ -842,8 +842,10 @@ WaterForceStats compute_water_force(particles_t& ptcls,
     // 3) force on the shell particles
     auto& f_w_x_p = ptcls.dprops["f_w_x_p"];
     auto& f_w_y_p = ptcls.dprops["f_w_y_p"];
+    auto& p_w_p = ptcls.dprops["p_w_p"];   // water pressure on the loaded particles, 0 elsewhere
     f_w_x_p.assign(ptcls.num_particles, 0.0);
     f_w_y_p.assign(ptcls.num_particles, 0.0);
+    p_w_p.assign(ptcls.num_particles, 0.0);
     const double dc = settings.water_c_shell_max - settings.water_c_shell_min;
 
     for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) {
@@ -869,6 +871,7 @@ WaterForceStats compute_water_force(particles_t& ptcls,
         const double scale = p / dc * V_p[ip];
         f_w_x_p[ip] = scale * gx;
         f_w_y_p[ip] = scale * gy;
+        p_w_p[ip] = p;
 
         ++stats.n_loaded_particles;
         if (f_w_x_p[ip] >= 0.0) { stats.F_pos_x += f_w_x_p[ip]; stats.F_pos_y += f_w_y_p[ip]; }
