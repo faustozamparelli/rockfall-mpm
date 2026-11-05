@@ -22,11 +22,16 @@ submodule, run `git submodule update --init --recursive` again.
 
 ```bash
 source apptainer/shell.sh -- ./run.sh kakouris_1          # here
-apptainer/submit.sh -- ./run.sh kakouris_1                # PBS job, logs in logs/
-TWINFALL_NAME=torrioni TWINFALL_NCPUS=4 TWINFALL_MEM_GB=64 \
-    apptainer/submit.sh -- ./run.sh Torrioni --transient
+apptainer/submit.sh -- ./run.sh kakouris_1 -- ./run.sh kakouris_2 -- ./run.sh Torrioni --transient
+TWINFALL_NCPUS=4 TWINFALL_MEM_GB=64 apptainer/submit.sh -- ./run.sh kakouris_1
 ```
 
-`run.sh` compiles TWINFALL incrementally before each run, with `-march=native`:
-compile where you run (in the job on the compute nodes), not on a login node
-with a different CPU. The results are in `data/<case>/RUN_<timestamp>/`.
+`submit.sh` first queues a build job (`./run.sh --build`), which compiles
+TWINFALL once on a compute node, with `-march=native`. It then queues one job per
+command, started only if the build succeeded. Those jobs do not compile
+(`TWINFALL_SKIP_BUILD=1`), so they all run the same binary and never race in
+the build folder. Logs are in `logs/`, results in `data/<case>/RUN_<timestamp>/`.
+
+A run in the shell on the login node compiles there, for the CPU of the login
+node: use another build folder (`TWINFALL_BUILD=build-login`) so that the jobs
+never pick that binary up.
