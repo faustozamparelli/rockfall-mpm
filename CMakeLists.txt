@@ -23,7 +23,7 @@ find_package(ZLIB REQUIRED)
 # --- SuiteSparse and OpenBLAS, built by external/build_deps.sh ---
 set(DEPS_PREFIX ${PROJECT_SOURCE_DIR}/external/install)
 if(NOT EXISTS ${DEPS_PREFIX}/lib/cmake/UMFPACK/UMFPACKConfig.cmake)
-    message(FATAL_ERROR "Dependencies not built. Run: ./external/build_deps.sh")
+    message(FATAL_ERROR "Dependencies not built. Run: ./setup.sh")
 endif()
 list(PREPEND CMAKE_PREFIX_PATH ${DEPS_PREFIX})
 find_package(UMFPACK REQUIRED CONFIG)
