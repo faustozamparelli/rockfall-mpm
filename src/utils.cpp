@@ -12,6 +12,11 @@
 #include <cmath>
 #include <deque>
 
+namespace {
+// Water force: |grad c| below this over l0 leaves the normal of the shell undefined, no force
+constexpr double water_min_grad_c_l0 = 1e-3;
+}
+
 
 namespace {
 
@@ -750,7 +755,7 @@ WaterForceStats compute_water_force(particles_t& ptcls,
         if (!in_zone) continue;
 
         const double norm = std::hypot(gx, gy);
-        if (norm < 1e-3 / l0_p[ip]) continue;               // direction undefined
+        if (norm < water_min_grad_c_l0 / l0_p[ip]) continue;  // direction undefined
 
         const double p = gamma_w * (y_w - y);
         // p * n * (|grad c| / dc) * V  =  p * grad c / dc * V
