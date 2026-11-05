@@ -473,6 +473,9 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
                       << "': " << ec.message() << "\n";
             throw std::runtime_error("could not create output directory");
         }
+        // read by apptainer/submit.sh to archive this folder at the end of the job
+        std::cout << "Output folder: " << std::filesystem::absolute(settings.output_dir).string()
+                  << std::endl;
         // Copy the config file and the input DATA file into the run folder for provenance,
         // so the folder is a complete record of how the run was produced.
         std::error_code cp_ec;
