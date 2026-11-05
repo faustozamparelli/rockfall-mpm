@@ -23,12 +23,11 @@
 # that ~/bin/job_notify.sh (apptainer/notify.sh of pg_paper) mails from the login node.
 # Names: <TWINFALL_NAME>-build for the build job, <TWINFALL_NAME>-<case> for the
 # runs, with <case> the argument after ./run.sh (TWINFALL_NAME default twinfall).
-# Resources of each run: TWINFALL_NCPUS (default 96) and TWINFALL_MEM_GB, memory
-# in gigabytes (default 500), e.g. TWINFALL_MEM_GB=64 TWINFALL_NCPUS=4 apptainer/submit.sh ...
-# The defaults are a whole node (two AMD EPYC 7413, 48 cores with two hardware
-# threads each, that PBS counts as 96 ncpus, and 503 GB), reserved exclusively
-# (place=excl) so that no other job changes the timings. The build job asks for
-# 4 ncpus and 16 GB, not exclusive.
+# Resources of each run: TWINFALL_NCPUS (default 2) and TWINFALL_MEM_GB, memory
+# in gigabytes (default 64), e.g. TWINFALL_MEM_GB=128 apptainer/submit.sh ...
+# TWINFALL is serial for now (one physical core, two hardware threads that PBS
+# counts as 2 ncpus), so the jobs share the node with others, not exclusive.
+# The build job asks for 4 ncpus and 16 GB.
 
 set -euo pipefail
 
@@ -36,7 +35,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "${here}/.." && pwd)
 
 case "${1:-}" in
-    -h|--help) sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     "")        echo "no command given" >&2; exit 1 ;;
 esac
 
@@ -71,8 +70,8 @@ logs="${repo}/logs"
 mkdir -p "${logs}"
 
 prefix="${TWINFALL_NAME:-twinfall}"
-ncpus="${TWINFALL_NCPUS:-96}"
-mem_gb="${TWINFALL_MEM_GB:-500}"
+ncpus="${TWINFALL_NCPUS:-2}"
+mem_gb="${TWINFALL_MEM_GB:-64}"
 
 # The job script. What is expanded here is fixed at submission: the log folder,
 # the submission folder and the command. What is escaped (\$) is expanded when the
@@ -182,7 +181,7 @@ EOF
 }
 
 echo "build folder: ${TWINFALL_BUILD:-build-apptainer}"
-echo "resources of each run: ncpus=${ncpus}, mem=${mem_gb} GB, exclusive node"
+echo "resources of each run: ncpus=${ncpus}, mem=${mem_gb} GB, node shared"
 
 build_id=$(job_script "${prefix}-build" ./run.sh --build \
     | qsub -V -N "${prefix}-build" -l select=1:ncpus=4:mem=16gb -j oe -k oe)
@@ -202,6 +201,6 @@ for command in "${commands[@]}"; do
     name="${prefix}-${case_name:-${k}}"
     run_id=$(job_script "${name}" "$@" \
         | TWINFALL_SKIP_BUILD=1 qsub -V -N "${name}" -W "depend=afterok:${build_id}" \
-            -l "select=1:ncpus=${ncpus}:mem=${mem_gb}gb" -l place=excl -j oe -k oe)
+            -l "select=1:ncpus=${ncpus}:mem=${mem_gb}gb" -j oe -k oe)
     echo "run:   ${run_id}  ${name}  after ${build_id}  log ${logs}/${name}.${run_id}.log  command: ${command}"
 done

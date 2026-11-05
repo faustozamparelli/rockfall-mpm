@@ -23,7 +23,7 @@ submodule, run `git submodule update --init --recursive` again.
 ```bash
 source apptainer/shell.sh -- ./run.sh kakouris_1          # here
 apptainer/submit.sh -- ./run.sh kakouris_1 -- ./run.sh kakouris_2 -- ./run.sh Torrioni --transient
-TWINFALL_NCPUS=4 TWINFALL_MEM_GB=64 apptainer/submit.sh -- ./run.sh kakouris_1
+TWINFALL_MEM_GB=128 apptainer/submit.sh -- ./run.sh kakouris_1   # default: 2 ncpus, 64 GB, node shared
 ```
 
 `submit.sh` first queues a build job (`./run.sh --build`), which compiles
