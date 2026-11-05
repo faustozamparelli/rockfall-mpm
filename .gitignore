@@ -1,0 +1,6 @@
+# Apptainer images
+apptainer/*.sif
+
+# Build folders and job logs
+build*/
+logs/
