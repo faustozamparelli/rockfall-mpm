@@ -41,7 +41,11 @@ public:
         double diag_reg = 0.0
     );
 
-
+private:
+    // Cell matrix entries with |k_IJ| below this are not assembled
+    static constexpr double matrix_entry_drop_tol_ = 1e-15;
+    // Diagonal entries with |K_ii| below this (inactive DOFs) are set to 1
+    static constexpr double zero_diagonal_tol_ = 1e-15;
 };
 
 #endif // PHASE_FIELD_ASSEMBLER_H

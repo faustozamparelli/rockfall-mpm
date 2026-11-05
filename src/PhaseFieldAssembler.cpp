@@ -120,7 +120,7 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
             for (int j = 0; j < 4; ++j) {
                 const idx_t col_dof = dof_map.pivot[icell.gt(j)];
                 const double k_IJ = K_cell[c][4 * i + j];
-                if (col_dof > 0 && std::abs(k_IJ) > 1e-15) {
+                if (col_dof > 0 && std::abs(k_IJ) > matrix_entry_drop_tol_) {
                     mat_triplets.emplace_back(row_dof - 1, col_dof - 1, k_IJ);
                 }
             }
@@ -139,7 +139,7 @@ Eigen::SparseMatrix<double> PhaseFieldAssembler::assemble_matrix(
 
     // Check for zero diagonal entries and set them to identity
     for (idx_t i = 0; i < dof_map.total_size; ++i) {
-        if (std::abs(K.coeff(i, i)) < 1e-15) {
+        if (std::abs(K.coeff(i, i)) < zero_diagonal_tol_) {
             K.coeffRef(i, i) = 1.0;
         }
     }
