@@ -1,0 +1,51 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+# Image for TWINFALL: only the toolchain (gcc, cmake, zlib). The code does NOT
+# live in the image: the repository is bind-mounted at /workspace (see
+# apptainer/shell.sh), and everything is compiled from there, inside the
+# container:
+#   - OpenBLAS and SuiteSparse, from the submodules, into external/install
+#     (external/build_deps.sh, run once by setup.sh)
+#   - TWINFALL itself, by run.sh, in $TWINFALL_BUILD (default build-apptainer)
+# A change of the code needs no rebuild of the image, only of TWINFALL.
+
+%labels
+    Name twinfall
+    Description Toolchain to build and run TWINFALL (mpm-repo)
+
+%environment
+    export PROJECT_DIR=/workspace
+
+%post
+    set -e
+    export DEBIAN_FRONTEND=noninteractive
+
+    apt-get update -y
+    apt-get install -y --no-install-recommends \
+        build-essential cmake git zlib1g-dev ca-certificates vim less
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+
+    # mount point for the bind-mounted repository
+    mkdir -p /workspace
+
+%runscript
+    cd ${PROJECT_DIR:-/workspace}
+    if [ $# -eq 0 ]; then
+        exec /bin/bash
+    fi
+    exec "$@"
+
+%test
+    g++ --version | head -n 1
+    cmake --version | head -n 1
+    test -f /usr/include/zlib.h
+
+%help
+    twinfall -- toolchain for TWINFALL. The repository is NOT in the image:
+    bind it at /workspace. apptainer/shell.sh does that:
+
+        source apptainer/shell.sh                              # shell
+        source apptainer/shell.sh -- ./run.sh kakouris_1       # one run
+        apptainer/submit.sh -- ./run.sh kakouris_1             # PBS job
