@@ -37,7 +37,7 @@ bool LinearSolver::try_cholesky(const Eigen::SparseMatrix<double>& K,
     // CHOLMOD reads only one triangle, so an asymmetric K would be solved silently wrong
     const Eigen::SparseMatrix<double> Kt = K.transpose();
     const double asym = (K - Kt).norm();
-    if (asym > 1e-12 * K_norm) {
+    if (asym > symmetry_rel_tol_ * K_norm) {
         std::ostringstream msg;
         msg << "not symmetric (|K-K^T|/|K| = " << std::scientific << std::setprecision(3)
             << asym / K_norm << ")";
@@ -59,8 +59,9 @@ bool LinearSolver::try_cholesky(const Eigen::SparseMatrix<double>& K,
     }
 
     // Normwise backward error: independent of the scaling of K and f
-    const double backward_err = (K * sol - f).norm() / (K_norm * sol.norm() + f.norm() + 1e-300);
-    if (backward_err > 1e-10) {
+    const double backward_err = (K * sol - f).norm()
+        / (K_norm * sol.norm() + f.norm() + backward_err_denom_floor_);
+    if (backward_err > cholesky_backward_err_tol_) {
         std::ostringstream msg;
         msg << "backward error too large (" << std::scientific << std::setprecision(3)
             << backward_err << ")";
