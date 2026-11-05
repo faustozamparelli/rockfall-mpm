@@ -17,6 +17,9 @@
 #   TWINFALL_BUILD   build folder of run.sh (default build-apptainer, so that it
 #                    never mixes with a build made on the host in build/)
 #   TWINFALL_CONFIG  config file of run.sh, see ./run.sh -h
+#   TWINFALL_SKIP_BUILD
+#                    1: run.sh uses the existing build without compiling (set by
+#                    apptainer/submit.sh on the jobs that follow its build job)
 #
 # Runs with --containall --no-home --writable-tmpfs: nothing of the host is
 # visible except the binds, and anything written outside /workspace is lost on
@@ -41,7 +44,7 @@ twinfall_shell() {
             -i|--image)     image=$2;  shift 2 ;;
             -b|--bind)      binds+=("$2"); shift 2 ;;
             -a|--apptainer) apptainer_bin=$2; shift 2 ;;
-            -h|--help)      sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; return 0 ;;
+            -h|--help)      sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; return 0 ;;
             --)             shift; break ;;
             *)              echo "unknown option: $1 (use -- before a command)" >&2; return 1 ;;
         esac
@@ -82,6 +85,7 @@ twinfall_shell() {
     isolation=(--containall --no-home --writable-tmpfs --pwd /workspace)
     isolation+=(--env "TWINFALL_BUILD=${TWINFALL_BUILD:-build-apptainer}")
     [ -n "${TWINFALL_CONFIG:-}" ] && isolation+=(--env "TWINFALL_CONFIG=${TWINFALL_CONFIG}")
+    [ -n "${TWINFALL_SKIP_BUILD:-}" ] && isolation+=(--env "TWINFALL_SKIP_BUILD=${TWINFALL_SKIP_BUILD}")
     [ -n "${PBS_JOBID:-}" ] && isolation+=(--env "PBS_JOBID=${PBS_JOBID}")
 
     echo "runtime: ${apptainer_bin}"
