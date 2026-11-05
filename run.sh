@@ -30,6 +30,7 @@ Usage:
     ./run.sh CASE [N_STEPS] [START_STEP] [EXPORT_EVERY]
   ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE]
     ./run.sh CASE [N_STEPS] [START_STEP] [DATA_FILE] [EXPORT_EVERY]
+  ./run.sh --build    only configure and build, no run
 
 Arguments:
     CASE        Test case to run: a directory name under data/ holding a config.json.
@@ -57,9 +58,58 @@ Examples:
 EOF
 }
 
+# Configure (first time only) and build TWINFALL incrementally in BUILD_DIR, and stay there
+build_twinfall() {
+    # Create build directory if it doesn't exist
+    if [ ! -d "${BUILD_DIR}" ]; then
+        echo "Creating build directory ${BUILD_DIR}..."
+        mkdir "${BUILD_DIR}"
+    fi
+
+    cd "${BUILD_DIR}" || exit 1
+
+    # Configure on first use, and again if the cache holds another build type (e.g. a Debug
+    # configuration left in this directory), so runs always use the optimized build
+    if [ ! -f "CMakeCache.txt" ] || ! grep -q "^CMAKE_BUILD_TYPE:STRING=Release$" CMakeCache.txt; then
+        echo "Configuring with CMake (Release)..."
+    
+        # Detect compiler
+        if command -v g++ &>/dev/null; then
+            CXX_COMPILER="g++"
+        elif command -v clang++ &>/dev/null; then
+            CXX_COMPILER="clang++"
+        fi
+
+        # Base flags (work on both GCC and Clang)
+        PERF_FLAGS="-O3 -march=native -funroll-loops -ffast-math -DNDEBUG"
+
+        # GCC-specific extras
+        if [[ "${CXX_COMPILER}" == "g++"  ]]; then
+            PERF_FLAGS="${PERF_FLAGS} -ftree-vectorize -fomit-frame-pointer"
+        fi
+
+        cmake .. \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="${CXX_COMPILER}" \
+            -DCMAKE_CXX_FLAGS="${PERF_FLAGS}"
+    fi
+
+    # Incremental build (only compiles changed files)
+    echo "Building (incremental)..."
+    cmake --build .
+}
+
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         print_usage
         exit 0
+fi
+
+# --build: only configure and build, no run (apptainer/submit.sh uses it for its build job)
+if [[ "${1:-}" == "--build" ]]; then
+    echo "Build only, in ${BUILD_DIR}"
+    build_twinfall
+    echo "Build done: ${BUILD_DIR}/TWINFALL"
+    exit 0
 fi
 
 # --static / --transient may appear anywhere; take them out so the positional
@@ -236,43 +286,17 @@ if [[ "${USE_INTERNAL_DEFAULTS}" != true ]]; then
     echo "Export visualization every: ${EXPORT_EVERY} step(s)"
 fi
 
-# Create build directory if it doesn't exist
-if [ ! -d "${BUILD_DIR}" ]; then
-    echo "Creating build directory ${BUILD_DIR}..."
-    mkdir "${BUILD_DIR}"
-fi
-
-cd "${BUILD_DIR}" || exit 1
-
-# Configure on first use, and again if the cache holds another build type (e.g. a Debug
-# configuration left in this directory), so runs always use the optimized build
-if [ ! -f "CMakeCache.txt" ] || ! grep -q "^CMAKE_BUILD_TYPE:STRING=Release$" CMakeCache.txt; then
-    echo "Configuring with CMake (Release)..."
-    
-    # Detect compiler
-    if command -v g++ &>/dev/null; then
-        CXX_COMPILER="g++"
-    elif command -v clang++ &>/dev/null; then
-        CXX_COMPILER="clang++"
+if [[ "${TWINFALL_SKIP_BUILD:-0}" == 1 ]]; then
+    # set by apptainer/submit.sh: a build job compiled TWINFALL before this run was queued
+    echo "Build skipped (TWINFALL_SKIP_BUILD=1), using ${BUILD_DIR}/TWINFALL"
+    if [[ ! -x "${BUILD_DIR}/TWINFALL" ]]; then
+        echo "Error: ${BUILD_DIR}/TWINFALL not found; build it with: ./run.sh --build"
+        exit 1
     fi
-
-    # Base flags (work on both GCC and Clang)
-    PERF_FLAGS="-O3 -march=native -funroll-loops -ffast-math -DNDEBUG"
-
-    # GCC-specific extras
-    if [[ "${CXX_COMPILER}" == "g++"  ]]; then
-        PERF_FLAGS="${PERF_FLAGS} -ftree-vectorize -fomit-frame-pointer"
-    fi
-
-    cmake .. \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_CXX_COMPILER="${CXX_COMPILER}" \
-        -DCMAKE_CXX_FLAGS="${PERF_FLAGS}"
+    cd "${BUILD_DIR}"
+else
+    build_twinfall
 fi
-
-# Incremental build (only compiles changed files)
-echo "Building (incremental)..."
-cmake --build .
 
 # More BLAS threads are slower on our 2D matrices
 export OPENBLAS_NUM_THREADS=1
