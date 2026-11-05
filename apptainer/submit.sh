@@ -20,7 +20,7 @@
 # line, rewritten every 30 seconds, with the current and the peak memory, which
 # survives a job killed for exceeding its memory. At the end each job writes a
 # summary in the queue shared by all the projects, ~/.job_notify/<name>.<jobid>.done,
-# that ~/bin/job_notify.sh (apptainer/notify.sh of pg_paper) mails from the login node.
+# that ~/bin/job_notify.sh (a copy of apptainer/notify.sh) mails from the login node.
 # At the end of a run the job packs its output folder, data/<case>/RUN_<ts>/, into
 # data/<case>/RUN_<ts>.tar.zst (tar.gz without zstd on the node), and the mail
 # says how to download it: scp <user>@<host>:<archive> . with the host where
