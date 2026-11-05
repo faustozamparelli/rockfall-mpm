@@ -238,4 +238,17 @@ public:
         const ElasticityDOFMapping& dof_map,
         int current_step = -1);
 
+private:
+    // Grid nodes with mass below this times the largest nodal mass get zero velocity
+    static constexpr double nodal_mass_rel_tol_ = 1e-10;
+    // Degradation g with |g - 1| below this: undamaged, the isotropic D without the split
+    static constexpr double undegraded_tol_ = 1e-12;
+    // Shear strain with |gamma_xy| below this: diagonal strain, the axes are the eigenvectors
+    static constexpr double shear_strain_zero_tol_ = 1e-12;
+    // Principal strains closer than this are treated as repeated in the projector P+
+    static constexpr double eigenvalue_coincidence_tol_ = 1e-12;
+    // Lower bound of the shape functions in the penalty operator of the weak BCs
+    static constexpr double shape_function_floor_ = 1e-16;
+    // Penalty matrix entries with magnitude below this are not assembled
+    static constexpr double penalty_entry_drop_tol_ = 1e-15;
 };

@@ -228,7 +228,7 @@ void ElasticityAssembler::compute_nodal_velocity(
     auto& vx_g = grid_vars.at("vx_g");
     auto& vy_g = grid_vars.at("vy_g");
 
-    const double mass_tol = 1e-10 * *std::max_element(M_g.begin(), M_g.end());
+    const double mass_tol = nodal_mass_rel_tol_ * *std::max_element(M_g.begin(), M_g.end());
     const auto& bc_x = bc_info.at("bc_x");
     const auto& bc_y = bc_info.at("bc_y");
 
@@ -400,7 +400,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
         auto g=(1-k)*c*c+k;
         Eigen::Matrix3d D;
         D.setZero();
-        if (std::abs(g-1.0) < 1e-12){
+        if (std::abs(g-1.0) < undegraded_tol_){
             D(0,0) = lambda + 2.0 * mu;
             D(0,1) = lambda;
             D(1,0) = lambda;
@@ -424,7 +424,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
 
             //eigenvectors of strain tensor
             Eigen::Vector2d v1, v2;
-            if (std::abs(gxy) > 1e-12) {
+            if (std::abs(gxy) > shear_strain_zero_tol_) {
                 v1 << lambda1 - eyy, gxy / 2.0;
                 v2 << lambda2 - eyy, gxy / 2.0;
             } else {
@@ -457,7 +457,7 @@ void ElasticityAssembler::compute_constitutive_matrices(
             // Handle the case of repeated eigenvalues to avoid division by zero
             Eigen::Matrix3d Pplus;
             Pplus.setZero();
-            if (std::abs(lambda1 - lambda2) < 1e-12) {
+            if (std::abs(lambda1 - lambda2) < eigenvalue_coincidence_tol_) {
             
                 // if the eigenvalues are positive, P+ equals the engineering
                 // identity I_eng = diag(1,1,1/2) (the stress-tangent operator P+_D),
@@ -587,7 +587,7 @@ void ElasticityAssembler::compute_History_Field(
 
         //eigenvectors of strain tensor
         Eigen::Vector2d v1, v2;
-        if (std::abs(gxy) > 1e-12) {
+        if (std::abs(gxy) > shear_strain_zero_tol_) {
             v1 << lambda1 - eyy, gxy / 2.0;
             v2 << lambda2 - eyy, gxy / 2.0;
         } else {
@@ -1257,15 +1257,14 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
             dof_ids_y.reserve(4);
             vals_y.reserve(4);
 
-            constexpr double epsilon = 1e-16;
             double sum_x = 0.0;
             double sum_y = 0.0;
             for (int inode = 0; inode < 4; ++inode) {
                 idx_t global_node = icell.gt(inode);
                 double N_i = icell.shp(x_p, y_p, inode);
                 double N_i_star = N_i;
-                if (N_i_star <= epsilon) {
-                    N_i_star = epsilon;
+                if (N_i_star <= shape_function_floor_) {
+                    N_i_star = shape_function_floor_;
                 }
 
                 // Inactive node: pivot == 0 in both directions (x and y are always
@@ -1315,7 +1314,7 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
                     f_int_penalty[dof_ids_x[i]] += penalty_x * vals_x[i] * dot_u_x;
                     for (size_t j = 0; j < vals_x.size(); ++j) {
                         double val = penalty_x * vals_x[i] * vals_x[j];
-                        if (std::abs(val) > 1e-15) {
+                        if (std::abs(val) > penalty_entry_drop_tol_) {
                             add_penalty_coeff(dof_ids_x[i], dof_ids_x[j], val);
                         }
                     }
@@ -1335,7 +1334,7 @@ ElasticityAssembler::PenaltyTerms ElasticityAssembler::assemble_penalty_terms(
                     f_int_penalty[dof_ids_y[i]] += penalty_y * vals_y[i] * dot_u_y;
                     for (size_t j = 0; j < vals_y.size(); ++j) {
                         double val = penalty_y * vals_y[i] * vals_y[j];
-                        if (std::abs(val) > 1e-15) {
+                        if (std::abs(val) > penalty_entry_drop_tol_) {
                             add_penalty_coeff(dof_ids_y[i], dof_ids_y[j], val);
                         }
                     }
