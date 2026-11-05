@@ -30,7 +30,10 @@ TWINFALL_MEM_GB=128 apptainer/submit.sh -- ./run.sh kakouris_1   # default: 2 nc
 TWINFALL once on a compute node, with `-march=native`. It then queues one job per
 command, started only if the build succeeded. Those jobs do not compile
 (`TWINFALL_SKIP_BUILD=1`), so they all run the same binary and never race in
-the build folder. Logs are in `logs/`, results in `data/<case>/RUN_<timestamp>/`.
+the build folder. Logs are in `logs/`, results in `data/<case>/RUN_<timestamp>/`,
+packed at the end of the job into `data/<case>/RUN_<timestamp>.tar.zst`; the mail
+gives the `scp` command to download it (host: `hostname -f` of the login node,
+or `TWINFALL_SCP_HOST`). Unpack with `tar -I zstd -xf RUN_<timestamp>.tar.zst`.
 
 A run in the shell on the login node compiles there, for the CPU of the login
 node: use another build folder (`TWINFALL_BUILD=build-login`) so that the jobs

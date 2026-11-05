@@ -21,6 +21,10 @@
 # survives a job killed for exceeding its memory. At the end each job writes a
 # summary in the queue shared by all the projects, ~/.job_notify/<name>.<jobid>.done,
 # that ~/bin/job_notify.sh (apptainer/notify.sh of pg_paper) mails from the login node.
+# At the end of a run the job packs its output folder, data/<case>/RUN_<ts>/, into
+# data/<case>/RUN_<ts>.tar.zst (tar.gz without zstd on the node), and the mail
+# says how to download it: scp <user>@<host>:<archive> . with the host where
+# submit.sh ran (hostname -f), or TWINFALL_SCP_HOST.
 # Names: <TWINFALL_NAME>-build for the build job, <TWINFALL_NAME>-<case> for the
 # runs, with <case> the argument after ./run.sh (TWINFALL_NAME default twinfall).
 # Resources of each run: TWINFALL_NCPUS (default 2) and TWINFALL_MEM_GB, memory
@@ -35,7 +39,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "${here}/.." && pwd)
 
 case "${1:-}" in
-    -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     "")        echo "no command given" >&2; exit 1 ;;
 esac
 
@@ -70,6 +74,8 @@ logs="${repo}/logs"
 mkdir -p "${logs}"
 
 prefix="${TWINFALL_NAME:-twinfall}"
+# the login node in the scp command of the mail
+scp_host="${TWINFALL_SCP_HOST:-$(hostname -f)}"
 ncpus="${TWINFALL_NCPUS:-2}"
 mem_gb="${TWINFALL_MEM_GB:-64}"
 
@@ -154,6 +160,29 @@ status=0
 wait "\$run_pid" || status=\$?
 echo "peak memory of the job: \$(human_mem "\$peak"), exit status \${status}"
 
+# the results as one file to download: the folder that TWINFALL printed as
+# "Output folder:" (none in the build job), also after a failure, as what was
+# written tells why; tar.zst, or tar.gz on a node without zstd
+archive=""
+run_dir=\$(sed -n 's|^Output folder: /workspace/||p' "\$log" | head -n 1)
+if [ -n "\$run_dir" ]; then
+    run_dir=$(printf '%q' "${repo}")/\${run_dir%/}
+    if command -v zstd >/dev/null 2>&1; then
+        archive="\${run_dir}.tar.zst"; compress="zstd -T0"
+    else
+        archive="\${run_dir}.tar.gz"; compress=gzip
+    fi
+    archive_start=\$(date +%s)
+    if tar -I "\$compress" -cf "\$archive" -C "\$(dirname "\$run_dir")" "\$(basename "\$run_dir")"; then
+        echo "archive: \$archive, \$(du -h "\$archive" | cut -f1) from \$(du -sh "\$run_dir" | cut -f1), \$compress, \$(( \$(date +%s) - archive_start ))s"
+    else
+        echo "archive FAILED: \$archive"
+        archive=""
+    fi
+else
+    echo "archive: no 'Output folder:' line in the log, nothing archived"
+fi
+
 # the summary for the mail: the subject on the first line, then the body; written
 # aside and renamed, so that the notification script never reads it half written
 end=\$(date +%s)
@@ -171,6 +200,10 @@ outcome=finished
     echo "exit status: \${status}"
     echo "peak memory: \$(human_mem "\$peak")"
     echo "log:         \$log"
+    if [ -n "\$archive" ]; then
+        echo "archive:     \$archive"
+        echo "download:    scp ${USER}@${scp_host}:\$archive ."
+    fi
     echo
     echo "last lines of the log:"
     tail -n 20 "\$log"
