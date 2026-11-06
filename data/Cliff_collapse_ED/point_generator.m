@@ -86,7 +86,7 @@ BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true,...
 % Phase field parameters (for fracture mechanics) G is kN/m
 % energy_release = Gc_I; Gc_II = GcII_over_GcI*Gc_I (1 = single-Gc model)
 PHASE_FIELD = struct('length_scale', 0.25, 'degradation', 0, 'energy_release', 4.8e-2, ...
-    'GcII_over_GcI', 1);
+    'GcII_over_GcI', 10);
 
 % Optional pre-existing crack induced by an initial history field along a polyline:
 %       H_0(x) = B*Gc/(4*l0)*(1 - d(x)/l0)  if d(x) <= l0, else 0
@@ -305,11 +305,13 @@ DATA = struct(...
         "f_int_penalty_y_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1)...
     ));
 
-% Export to JSON
+% Export to gzipped JSON
 json = jsonencode(DATA);
 fid = fopen("DATA.json", "w");
 fprintf(fid, json);
 fclose(fid);
+gzip("DATA.json");
+delete("DATA.json");
 
 %% =============================================================================
 %%                           HELPER FUNCTIONS

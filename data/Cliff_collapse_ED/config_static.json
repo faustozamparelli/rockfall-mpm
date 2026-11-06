@@ -13,7 +13,7 @@
   "particle_fields_to_export": ["x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p"],
   "grid_fields_to_export": ["ph_field_g"],
 
-  "data_file": "DATA.json",            // input particles/grid, relative to this config
+  "data_file": "DATA.json.gz",         // input particles/grid, relative to this config
   "isMPM": true,                       // false = FEM
 
   "n_time_it": 10,                     // number of steps in this run

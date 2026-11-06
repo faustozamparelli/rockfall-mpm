@@ -162,9 +162,9 @@ axis equal
 % PLACEHOLDERS: E of 'debris' (detriti superficiali) is invented, to be replaced
 MATERIAL = struct( ...
     'name', {'calcare di Gorno', 'argillite', 'conglomerate', 'debris'}, ...
-    'E',    {2.18e7, 0.08e7, 2.94e7, 0.02e7}, ...
+    'E',    {2.18e7, 0.08e7, 2.94e7, 0.01e7}, ...
     'nu',   {0.25, 0.24, 0.27, 0.22}, ...
-    'rho',  {2.6, 2.3, 2.6, 2.2});
+    'rho',  {2.8, 2.3, 2.6, 2.2});
 
 
 % Phase field parameters (for fracture mechanics) G is kN/m
@@ -404,11 +404,14 @@ DATA = struct(...
         "f_int_penalty_y_g",zeros((GRID.Nx+1)*(GRID.Ny+1), 1)...
     ));
 
-% Export to JSON (next to this script, not in MATLAB's current folder)
+% Export to gzipped JSON (next to this script, not in MATLAB's current folder)
 json = jsonencode(DATA);
-fid = fopen(fullfile(script_dir, "DATA.json"), "w");
+json_file = fullfile(script_dir, "DATA.json");
+fid = fopen(json_file, "w");
 fprintf(fid, '%s', json);
 fclose(fid);
+gzip(json_file);
+delete(json_file);
 
 %% =============================================================================
 %%                           HELPER FUNCTIONS

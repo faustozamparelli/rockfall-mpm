@@ -13,7 +13,7 @@
   "particle_fields_to_export": ["x", "y", "ux_p", "uy_p", "vx_p", "vy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p","p_w_p"],
   "grid_fields_to_export": ["ph_field_g"],
 
-  "data_file": "DATA.json",            // input particles/grid, relative to this config
+  "data_file": "DATA.json.gz",         // input particles/grid, relative to this config
   "isMPM": true,                       // false = FEM
 
   "n_time_it": 100000,                   // number of steps in this run
@@ -47,7 +47,7 @@
   "water_pressure": true,              // water in the crack, transient + phase field only
   "water_level_start": 4.0,            // water level [m] at the first step of this run
   "water_level_end": 16.5,             // water level [m] after the ramp
-  "water_ramp_steps": 10000,              // steps to raise the level linearly from start to end
+  "water_ramp_steps": 1000,              // steps to raise the level linearly from start to end
   "water_c_shell": [                   // [c_min, c_max]: particles in this c range get the pressure
     0.3,
     0.8
