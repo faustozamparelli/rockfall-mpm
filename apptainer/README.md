@@ -8,7 +8,7 @@ change of the code needs no new image. Every script prints its options with `-h`
 ## Once
 
 ```bash
-git clone --recurse-submodules -b update-quadgrid-thrust git@github.com:twinfall-repo/mpm-repo.git
+git clone --recurse-submodules git@github.com:twinfall-repo/mpm-repo.git
 cd mpm-repo
 source apptainer/build.sh                      # -> apptainer/twinfall.sif
 ./setup.sh 16 apptainer/twinfall.sif           # submodules (on the host) + OpenBLAS/SuiteSparse (in the container)

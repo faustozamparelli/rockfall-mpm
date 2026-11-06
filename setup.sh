@@ -6,13 +6,11 @@
 
 set -e
 
-BRANCH="update-quadgrid-thrust"
 JOBS="${1:-4}"
 CONTAINER="${2:-}"
 
 cd "$(dirname -- "${BASH_SOURCE[0]}")"
 
-git checkout "${BRANCH}"
 # on the host: the container has no git credentials
 git submodule sync --recursive
 git submodule update --init --recursive
