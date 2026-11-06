@@ -99,8 +99,19 @@ std::string vtk_binary_payload(const std::vector<T>& values) {
 
 }
 
+std::string read_input_file(const std::string& path) {
+    gzFile in = gzopen(path.c_str(), "rb");
+    if (!in) throw std::runtime_error("Cannot open input file " + path);
+    std::string text;
+    char buf[1 << 16];
+    int n;
+    while ((n = gzread(in, buf, sizeof(buf))) > 0) text.append(buf, n);
+    if (gzclose(in) != Z_OK || n < 0) throw std::runtime_error("Cannot read input file " + path);
+    return text;
+}
+
 // Function to export simulation results for visualization
-void export_data(const particles_t& ptcls, 
+void export_data(const particles_t& ptcls,
                 const std::map<std::string, std::vector<double>>& grid_vars,
                 const std::string& dataDir, 
                 int time, 

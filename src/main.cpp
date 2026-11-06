@@ -47,10 +47,8 @@ int main(int argc, char** argv) {
     /*=================================================
             STEP 1: DATA LOADING and INITIALIZATION
     ===================================================*/
-    // 1a) Load JSON file
-    nlohmann::json jfile;
-    std::ifstream inbuf(settings.data_file);
-    inbuf >> jfile;
+    // 1a) Load JSON file (plain or gzip)
+    nlohmann::json jfile = nlohmann::json::parse(read_input_file(settings.data_file));
 
     // 1b) Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
@@ -807,23 +805,23 @@ int main(int argc, char** argv) {
 
         const double t_io_total_s = t_io_export_s + t_io_restart_step_s;
         step_timing.add("io_total", t_io_total_s);
-        std::cout << "  Output I/O timing [s]"
-                  << " | export_data=" << t_io_export_s
-                  << " | restart_step=" << t_io_restart_step_s
-                  << " | total=" << t_io_total_s
-                  << std::endl;
+        // std::cout << "  Output I/O timing [s]"
+        //           << " | export_data=" << t_io_export_s
+        //           << " | restart_step=" << t_io_restart_step_s
+        //           << " | total=" << t_io_total_s
+        //           << std::endl;
 
         const double t_step_total_s = sec(clock::now() - t_step_start).count();
         step_timing.add("time_step_total", t_step_total_s);
 
-        std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
-        step_timing.print_sorted("  (sorted by descending cost)");
+        // std::cout << "\n" << BOLD << "  Step timing summary [s]" << RESET << "\n";
+        // step_timing.print_sorted("  (sorted by descending cost)");
 
         cumulative_timing.merge(step_timing);
         ++completed_steps;
-        std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
-        cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
-        
+        // std::cout << "\n" << BOLD << "  Cumulative average per step [s]" << RESET << "\n";
+        // cumulative_timing.print_sorted("  (sorted by descending avg cost)", static_cast<double>(completed_steps));
+
         append_step_timing_row(settings.output_dir, current_step,
                                settings.start_step, t_step_total_s);
 

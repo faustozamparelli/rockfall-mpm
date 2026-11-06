@@ -4,3 +4,29 @@ apptainer/*.sif
 # Build folders and job logs
 build*/
 logs/
+*.vtk
+*.vtu
+*.csv
+*.vtp
+*.txt
+!CMakeLists.txt
+data/*/RUN_*
+data/Torrioni/DATA.json
+data/Cliff_collapse_ED/DATA.json
+data/*/DATA_restart_step_*.json
+data/Torrioni/*.tar.gz
+data/Torrioni/archive/*
+!data/Torrioni/archive/rialba/
+data/Torrioni/archive/rialba/*
+!data/Torrioni/archive/rialba/domain.txt
+!data/Torrioni/archive/rialba/regions.txt
+!data/Torrioni/archive/rialba/fracture_*.txt
+data/Torrioni/rialba/
+
+# Personal and tool files
+.claude/
+docs/
+.vscode/
+*.asv
+MeshToolbox_2022d/
+data/Cliff_collapse_ED/1-s2.0-*.pdf

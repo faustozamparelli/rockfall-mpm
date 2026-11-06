@@ -30,8 +30,11 @@ struct TimingBreakdown {
     void print_sorted(const std::string& title, double normalize = 1.0) const;
 };
 
+// Whole content of a plain or gzip-compressed text file
+std::string read_input_file(const std::string& path);
+
 // Function to export simulation results for visualization
-void export_data(const particles_t& ptcls, 
+void export_data(const particles_t& ptcls,
                 const std::map<std::string, std::vector<double>>& grid_vars,
                 const std::string& dataDir, 
                 int time, 
