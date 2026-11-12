@@ -29,51 +29,49 @@ list(PREPEND CMAKE_PREFIX_PATH ${DEPS_PREFIX})
 find_package(UMFPACK REQUIRED CONFIG)
 find_package(CHOLMOD REQUIRED CONFIG)
 
-# --- Include directories ---
-include_directories(
+# --- Library sources: quadgrid, skipping files with main() ---
+set(LIB_SOURCES "")
+file(GLOB_RECURSE TMP CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/quadgrid/src/*.cpp)
+foreach(file ${TMP})
+    file(READ ${file} CONTENTS)
+    if(CONTENTS MATCHES "\\bint\\s+main\\s*\\(")
+        message(STATUS "Skipping file with main(): ${file}")
+        continue()
+    endif()
+    list(APPEND LIB_SOURCES ${file})
+endforeach()
+
+# --- twinfall_core: everything but main(), shared by TWINFALL and the tests ---
+add_library(twinfall_core STATIC
+    ${PROJECT_SOURCE_DIR}/src/ElasticityAssembler.cpp
+    ${PROJECT_SOURCE_DIR}/src/LinearSolver.cpp
+    ${PROJECT_SOURCE_DIR}/src/PhaseFieldAssembler.cpp
+    ${PROJECT_SOURCE_DIR}/src/utils.cpp
+    ${LIB_SOURCES}
+)
+target_include_directories(twinfall_core PUBLIC
     ${PROJECT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/quadgrid/include
     ${PROJECT_SOURCE_DIR}/external/json/single_include/nlohmann
     ${PROJECT_SOURCE_DIR}/external/eigen
 )
+target_link_libraries(twinfall_core PUBLIC
+    Eigen3::Eigen ZLIB::ZLIB SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)
 
-# --- Collect library sources, skipping files with main() ---
-set(LIB_DIRS
-    ${PROJECT_SOURCE_DIR}/quadgrid/src
-)
+# --- The executable ---
+add_executable(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/src/main.cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE twinfall_core)
 
-set(LIB_SOURCES "")
-foreach(dir ${LIB_DIRS})
-    file(GLOB_RECURSE TMP CONFIGURE_DEPENDS ${dir}/*.cpp)
-    foreach(file ${TMP})
-        file(READ ${file} CONTENTS)
-        if(CONTENTS MATCHES "\\bint\\s+main\\s*\\(")
-            message(STATUS "Skipping file with main(): ${file}")
-            continue()
-        endif()
-        list(APPEND LIB_SOURCES ${file})
-    endforeach()
-endforeach()
-
-# --- Set your main executable ---
-set(MAIN_FILE ${PROJECT_SOURCE_DIR}/src/main.cpp)
-if(NOT EXISTS ${MAIN_FILE})
-    message(FATAL_ERROR "Main file ${MAIN_FILE} does not exist")
+# --- Test suite (GoogleTest, from the submodule): cmake -DTWINFALL_TESTS=ON ---
+option(TWINFALL_TESTS "Build the test suite" OFF)
+message(STATUS "TWINFALL_TESTS: ${TWINFALL_TESTS}")
+if(TWINFALL_TESTS)
+    if(NOT EXISTS ${PROJECT_SOURCE_DIR}/external/googletest/CMakeLists.txt)
+        message(FATAL_ERROR "GoogleTest missing. Run: git submodule update --init --recursive")
+    endif()
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    add_subdirectory(external/googletest EXCLUDE_FROM_ALL)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
-
-# --- Add solver sources ---
-set(SOLVER_SOURCES 
-    ${PROJECT_SOURCE_DIR}/src/ElasticityAssembler.cpp
-    ${PROJECT_SOURCE_DIR}/src/LinearSolver.cpp
-    ${PROJECT_SOURCE_DIR}/src/PhaseFieldAssembler.cpp
-    ${PROJECT_SOURCE_DIR}/src/utils.cpp
-)
-
-# --- Combine main, solver, and library sources ---
-add_executable(${PROJECT_NAME} ${MAIN_FILE} ${SOLVER_SOURCES} ${LIB_SOURCES})
-
-# --- Link Eigen library ---
-target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
-target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
-
-target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)
