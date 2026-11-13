@@ -392,14 +392,16 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
     }
 
     if (!data_file_provided_via_cli && settings.start_step > 0) {
-        const std::string exact_restart_file =
-            settings.data_dir + "DATA_restart_step_" + std::to_string(settings.start_step) + ".json";
+        // Checkpoints are .json.gz; plain .json is still accepted for older ones
+        const std::string exact_restart_stem =
+            settings.data_dir + "DATA_restart_step_" + std::to_string(settings.start_step);
 
-        if (std::filesystem::exists(exact_restart_file)) {
-            settings.data_file = exact_restart_file;
+        if (std::filesystem::exists(exact_restart_stem + ".json.gz")) {
+            settings.data_file = exact_restart_stem + ".json.gz";
+        } else if (std::filesystem::exists(exact_restart_stem + ".json")) {
+            settings.data_file = exact_restart_stem + ".json";
         } else {
             const std::string restart_prefix = "DATA_restart_step_";
-            const std::string restart_suffix = ".json";
             int best_step = -1;
             std::string best_file;
 
@@ -418,10 +420,13 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
                 if (filename.rfind(restart_prefix, 0) != 0) {
                     continue;
                 }
-                if (filename.size() <= restart_prefix.size() + restart_suffix.size()) {
-                    continue;
-                }
-                if (filename.substr(filename.size() - restart_suffix.size()) != restart_suffix) {
+                const auto ends_with = [&](const std::string& s) {
+                    return filename.size() > restart_prefix.size() + s.size()
+                        && filename.compare(filename.size() - s.size(), s.size(), s) == 0;
+                };
+                const std::string restart_suffix = ends_with(".json.gz") ? ".json.gz"
+                                                 : ends_with(".json")    ? ".json" : "";
+                if (restart_suffix.empty()) {
                     continue;
                 }
 
@@ -449,9 +454,26 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
                     settings.start_step = best_step;
                 }
             } else {
-                std::cout << "Warning: no restart checkpoint found for start_step=" << settings.start_step
-                          << ". Loading base input file instead: " << settings.data_file << "\n";
+                std::cerr << "ERROR: start_step = " << settings.start_step
+                          << " but no checkpoint DATA_restart_step_<n>.json[.gz] with n <= "
+                          << settings.start_step << " in " << settings.data_dir << "\n"
+                          << "  Copy the checkpoint there, or set start_step to 0 for a fresh run.\n";
+                throw std::runtime_error("no restart checkpoint");
             }
+        }
+    }
+
+    // Checked before the run folder is created; an empty file is an interrupted save
+    {
+        std::error_code size_ec;
+        if (!std::filesystem::exists(settings.data_file)) {
+            std::cerr << "ERROR: input file not found: " << settings.data_file << "\n";
+            throw std::runtime_error("input file not found");
+        }
+        if (std::filesystem::file_size(settings.data_file, size_ec) == 0) {
+            std::cerr << "ERROR: input file is empty: " << settings.data_file << "\n"
+                      << "  Probably a restart checkpoint whose save was interrupted: delete it.\n";
+            throw std::runtime_error("empty input file");
         }
     }
 

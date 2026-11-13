@@ -45,7 +45,7 @@ regions_data = readmatrix(fullfile(geometry_dir, 'regions.txt'), 'NumHeaderLines
 %         DOMAIN_CUT.y_bottom, DOMAIN_CUT.x_right, full_area, polyarea(full_domain_coords(:,1), full_domain_coords(:,2)));
 % end
 
-cell_size = 1/3;
+cell_size = 1/4;
 gauss_points = 2;          % Gauss points in 1D formula
 
 % 'whole_cells' : a cell is seeded with all its Gauss points if its centre is inside the

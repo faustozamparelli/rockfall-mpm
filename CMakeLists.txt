@@ -19,6 +19,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # --- Add Eigen library ---
 add_subdirectory(external/eigen)
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)   # restart checkpoints are compressed on several threads
 
 # --- SuiteSparse and OpenBLAS, built by external/build_deps.sh ---
 set(DEPS_PREFIX ${PROJECT_SOURCE_DIR}/external/install)
@@ -75,5 +76,6 @@ add_executable(${PROJECT_NAME} ${MAIN_FILE} ${SOLVER_SOURCES} ${LIB_SOURCES})
 # --- Link Eigen library ---
 target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
 target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
+target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)

@@ -55,7 +55,10 @@ void export_state(const particles_t& ptcls,
 
 // Write a restart checkpoint: the full particle/grid/BC state needed to resume the run at
 // `step`, in the same JSON layout as an input DATA file (so a checkpoint can be fed straight
-// back in as data_file). Throws std::runtime_error if the file cannot be opened.
+// back in as data_file). Always gzip-compressed, so `filename` should end in .json.gz;
+// formatting and compression run on 4 threads. Written to <filename>.tmp and renamed when
+// complete. Throws std::runtime_error if the file
+// cannot be opened or written.
 void write_restart_checkpoint(const std::string& filename,
                               const particles_t& ptcls,
                               const std::map<std::string, std::vector<double>>& grid_vars,

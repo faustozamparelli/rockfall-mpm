@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <cmath>
 #include <deque>
+#include <functional>
+#include <future>
 
 namespace {
 // Water force: |grad c| below this over l0 leaves the normal of the shell undefined, no force
@@ -391,6 +393,33 @@ void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix,
 
 // Explicit instantiations for sparse matrices
 template void exportEigenToCSV(const Eigen::SparseMatrix<double>&, const std::string&);
+
+namespace {
+// Checkpoint arrays are cut into slices of this many values, each formatted and compressed
+// on its own thread; memory in flight stays at a few slices, whatever the size of the run
+constexpr std::size_t checkpoint_values_per_slice = 1 << 18;
+constexpr std::size_t checkpoint_threads = 4;
+
+// `text` as one complete gzip member; members written one after another form a valid .gz file.
+// Level 1: on checkpoints, about 43% of the size at 1/5 of the time of the default level 6.
+std::string gzip_member(const std::string& text) {
+    z_stream zs{};
+    if (deflateInit2(&zs, 1, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        throw std::runtime_error("gzip: could not initialise the compressor");
+    }
+    std::string out(deflateBound(&zs, static_cast<uLong>(text.size())), '\0');
+    zs.next_in   = reinterpret_cast<Bytef*>(const_cast<char*>(text.data()));
+    zs.avail_in  = static_cast<uInt>(text.size());
+    zs.next_out  = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const int rc = deflate(&zs, Z_FINISH);
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+    if (rc != Z_STREAM_END) throw std::runtime_error("gzip: compression failed");
+    return out;
+}
+}
+
 void write_restart_checkpoint(const std::string& filename,
                               const particles_t& ptcls,
                               const std::map<std::string, std::vector<double>>& grid_vars,
@@ -401,26 +430,95 @@ void write_restart_checkpoint(const std::string& filename,
                               double F_load_top_accumulated_x,
                               double F_load_top_accumulated_y)
 {
-    nlohmann::json out;
-    out["num_particles"] = ptcls.num_particles;
-    out["x"] = ptcls.x;
-    out["y"] = ptcls.y;
-    out["dprops"] = ptcls.dprops;
-    out["iprops"] = ptcls.iprops;
-    out["grid_vars"] = grid_vars;
-    out["node_info"] = bc_info;
-    if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
-    out["grid_properties"] = grid_properties;
-    out["saved_step"] = step;
-    
-    out["F_load_top_accumulated_x"] = F_load_top_accumulated_x;
-    out["F_load_top_accumulated_y"] = F_load_top_accumulated_y;
+    // 1) Split the JSON text into chunks: each produces its piece of text when called.
+    //    Literal text (keys, brackets) is held in `pending` and attached to the next chunk.
+    std::vector<std::function<std::string()>> chunks;
+    std::string pending;
+    auto flush_pending = [&]() {
+        chunks.push_back([text = std::move(pending)] { return text; });
+        pending.clear();
+    };
+    auto add_array = [&](const auto& values) {
+        using value_t = typename std::decay_t<decltype(values)>::value_type;
+        pending += '[';
+        for (std::size_t b = 0; b < values.size(); b += checkpoint_values_per_slice) {
+            const std::size_t e = std::min(values.size(), b + checkpoint_values_per_slice);
+            std::string prefix = std::move(pending) + (b > 0 ? "," : "");
+            pending.clear();
+            chunks.push_back([prefix = std::move(prefix), &values, b, e] {
+                std::string s = nlohmann::json(std::vector<value_t>(values.begin() + b,
+                                                                    values.begin() + e)).dump();
+                return prefix + s.substr(1, s.size() - 2);   // slice without its own brackets
+            });
+        }
+        pending += ']';
+    };
+    bool first = true;
+    auto add_key = [&](const std::string& key) {
+        pending += (first ? "{" : ",") + nlohmann::json(key).dump() + ":";
+        first = false;
+    };
+    auto add_value = [&](const std::string& key, const nlohmann::json& value) {
+        add_key(key);
+        pending += value.dump();
+    };
+    auto add_map = [&](const std::string& key, const auto& map) {
+        add_key(key);
+        pending += '{';
+        bool first_entry = true;
+        for (const auto& [name, values] : map) {
+            pending += (first_entry ? "" : ",") + nlohmann::json(name).dump() + ":";
+            add_array(values);
+            first_entry = false;
+        }
+        pending += '}';
+    };
 
-    std::ofstream outbuf(filename);
-    if (!outbuf.is_open()) {
-        throw std::runtime_error("Could not open restart checkpoint file for writing: " + filename);
+    add_value("num_particles", ptcls.num_particles);
+    add_key("x");  add_array(ptcls.x);
+    add_key("y");  add_array(ptcls.y);
+    add_map("dprops", ptcls.dprops);
+    add_map("iprops", ptcls.iprops);
+    add_map("grid_vars", grid_vars);
+    add_map("node_info", bc_info);
+    if (!bc_info_val.empty()) add_map("node_info_val", bc_info_val);
+    add_value("grid_properties", grid_properties);
+    add_value("saved_step", step);
+    add_value("F_load_top_accumulated_x", F_load_top_accumulated_x);
+    add_value("F_load_top_accumulated_y", F_load_top_accumulated_y);
+    pending += '}';
+    flush_pending();
+
+    // 2) Format and compress up to checkpoint_threads chunks at once, writing them in order.
+    //    Written to .tmp and renamed only once complete, so an interrupted save never leaves a
+    //    valid-looking checkpoint.
+    const std::string tmp_filename = filename + ".tmp";
+    std::ofstream out(tmp_filename, std::ios::binary);
+    if (!out.is_open()) {
+        throw std::runtime_error("Could not open restart checkpoint file for writing: " + tmp_filename);
     }
-    outbuf << std::setprecision(17) << out.dump();
+    std::deque<std::future<std::string>> in_flight;
+    auto write_oldest = [&]() {
+        const std::string member = in_flight.front().get();
+        in_flight.pop_front();
+        out.write(member.data(), static_cast<std::streamsize>(member.size()));
+    };
+    try {
+        for (const auto& chunk : chunks) {
+            if (in_flight.size() == checkpoint_threads) write_oldest();
+            in_flight.push_back(std::async(std::launch::async,
+                                           [&chunk] { return gzip_member(chunk()); }));
+        }
+        while (!in_flight.empty()) write_oldest();
+        out.close();
+        if (!out) throw std::runtime_error("Could not write restart checkpoint file: " + tmp_filename);
+    } catch (...) {
+        in_flight.clear();   // waits for the running threads before their data goes away
+        out.close();
+        std::filesystem::remove(tmp_filename);
+        throw;
+    }
+    std::filesystem::rename(tmp_filename, filename);
 }
 
 // ---------------------------------------------------------------------------

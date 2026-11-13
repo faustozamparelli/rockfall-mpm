@@ -48,7 +48,22 @@ int main(int argc, char** argv) {
             STEP 1: DATA LOADING and INITIALIZATION
     ===================================================*/
     // 1a) Load JSON file (plain or gzip)
-    nlohmann::json jfile = nlohmann::json::parse(read_input_file(settings.data_file));
+    nlohmann::json jfile;
+    try {
+        jfile = nlohmann::json::parse(read_input_file(settings.data_file));
+    } catch (const std::exception& e) {
+        std::cerr << "ERROR: could not read input file " << settings.data_file << "\n  "
+                  << e.what() << "\n";
+        return 1;
+    }
+    // A checkpoint records the step it was saved at: catch a renamed or mismatched file
+    if (settings.start_step > 0 && jfile.contains("saved_step")
+        && jfile["saved_step"].get<int>() != settings.start_step) {
+        std::cerr << "ERROR: start_step = " << settings.start_step << " but "
+                  << settings.data_file << " was saved at step "
+                  << jfile["saved_step"].get<int>() << "\n";
+        return 1;
+    }
 
     // 1b) Initialize grid from JSON
     quadgrid_t<std::vector<double>> grid(jfile["grid_properties"]);
@@ -124,6 +139,10 @@ int main(int argc, char** argv) {
     double F_load_top_accumulated_y =
         (settings.start_step > 0 && jfile.contains("F_load_top_accumulated_y"))
         ? jfile["F_load_top_accumulated_y"].get<double>() : 0.0;
+
+    // Only grid_properties is needed after setup: release the rest of the parsed input
+    const nlohmann::json grid_properties = jfile["grid_properties"];
+    jfile = nullptr;
 
     //  Open CSV files for residuals and write zero initial entry only for a fresh run (not a restart).
     std::ofstream res_el_out = open_csv_log(settings.output_dir + "residuals_elasticity.csv",
@@ -398,13 +417,13 @@ int main(int argc, char** argv) {
 
                             const std::string emergency_file = settings.output_dir
                                 + "DATA_restart_step_" + std::to_string(current_step)
-                                + "_NO_CONVERGENCE.json";
+                                + "_NO_CONVERGENCE.json.gz";
                             write_restart_checkpoint(emergency_file,
                                                     ptcls,
                                                     grid_vars,
                                                     bc_info,
                                                     bc_info_val,
-                                                    jfile["grid_properties"],
+                                                    grid_properties,
                                                     current_step,
                                                     F_load_top_accumulated_x,
                                                     F_load_top_accumulated_y);
@@ -788,13 +807,13 @@ int main(int argc, char** argv) {
             settings.restart_every_step_tstart, settings.restart_every_step_tstop,
             settings.restart_window_every);
         if (save_restart_now) {
-            const std::string current_restart_step_file = settings.output_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json";
+            const std::string current_restart_step_file = settings.output_dir + "DATA_restart_step_" + std::to_string(current_step) + ".json.gz";
             write_restart_checkpoint(current_restart_step_file,
                                      ptcls,
                                      grid_vars,
                                      bc_info,
                                      bc_info_val,
-                                     jfile["grid_properties"],
+                                     grid_properties,
                                      current_step,
                                      F_load_top_accumulated_x,
                                      F_load_top_accumulated_y);
