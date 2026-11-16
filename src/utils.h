@@ -11,6 +11,7 @@
 #include "DofMapping.h"
 #include "ElasticityAssembler.h"
 #include "RunConfig.h"
+#include "LinearSolver.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
@@ -163,6 +164,19 @@ void compute_nodal_volume(const particles_t& ptcls,
 idx_t flag_particles_leaving_grid(const particles_t& ptcls,
                                   std::vector<char>& out_of_grid,
                                   int current_step);
+
+// Append one row to conditioning.csv in output_dir: the eigenvalue estimate of the last
+// elasticity solve, the node where its lambda_min eigenvector peaks, and the support of the
+// nodes with free DOFs (V_I as a fraction of a cell). "Weak" nodes have V_I below 5% of a
+// cell; max_Du_weak / max_Du_rest compare their displacement increment (grid_vars Dux, Duy,
+// current load step) with that of all other free nodes.
+void append_conditioning_row(const std::string& output_dir,
+                             int step, int ext_it, int int_it,
+                             const LinearSolver::ConditioningEstimate& ce,
+                             const ElasticityDOFMapping& dof_map,
+                             const std::vector<double>& nodal_volume,
+                             const std::map<std::string, std::vector<double>>& grid_vars,
+                             const particles_t& ptcls);
 
 // ---------------------------------------------------------------------------
 //  Load path

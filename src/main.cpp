@@ -352,6 +352,9 @@ int main(int argc, char** argv) {
 
                         // 4d) Solve linear system K * du = res_u
                         const auto t_el_solve_start = clock::now();
+                        if (settings.track_conditioning) {
+                            linear_solver.request_conditioning_estimate(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y);
+                        }
                         Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.output_dir);
                         add_timing("elasticity_linear_solve", t_el_solve_start);
 
@@ -359,6 +362,12 @@ int main(int argc, char** argv) {
 
                         // 4e) Update displacement increment (Du=Du+du) and store in grid_vars
                         EL_assembler.increment_displacement(du, Du, grid_vars, EL_dof_map);
+
+                        if (settings.track_conditioning) {
+                            append_conditioning_row(settings.output_dir, current_step, ext_it, int_it,
+                                                    linear_solver.last_conditioning(), EL_dof_map,
+                                                    nodal_volume, grid_vars, ptcls);
+                        }
 
                         // 4f) Compute strain state from displacement increment
                         EL_assembler.compute_strain(grid_vars, ptcls, particle_Bmatrices, strain_state);

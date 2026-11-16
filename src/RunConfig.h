@@ -130,6 +130,12 @@ struct RunConfig {
     // with is_phase_field = true: without phase field H is never updated anyway.
     bool freeze_history{};
 
+    // Diagnostic (quasi-static only): at every elasticity solve, estimate the extreme
+    // eigenvalues of the free block of K and log them with the nodal support statistics to
+    // conditioning.csv. Costs ~100 matrix-vector products and up to 30 extra triangular
+    // solves per solve. Optional key, default false.
+    bool track_conditioning{};
+
     // Hydrostatic water pressure in the initial crack and in the damage connected to it
     // (explicit transient with phase field only). The water level rises linearly from
     // water_level_start to water_level_end over water_ramp_steps steps. The force
@@ -226,6 +232,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("min_nodal_volume_frac").get_to(s.min_nodal_volume_frac);
     j.at("freeze_history").get_to(s.freeze_history);
     j.at("water_pressure").get_to(s.water_pressure);
+    if (j.contains("track_conditioning")) j.at("track_conditioning").get_to(s.track_conditioning);
 
     if (s.water_pressure) {
         std::vector<std::string> missing_water;
@@ -539,6 +546,8 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << (settings.min_nodal_volume_frac > 0.0
                       ? std::to_string(settings.min_nodal_volume_frac) + " of a cell"
                       : std::string("none (every touched node gets DOFs)")) << "\n"
+              << "Conditioning tracking                 : "
+              << (settings.track_conditioning ? "on (conditioning.csv)" : "off") << "\n"
               << "History field H                       : "
               << (!settings.is_phase_field ? "not updated (no phase field)"
                   : settings.freeze_history ? "frozen (as read from the input)" : "evolving") << "\n"

@@ -52,7 +52,7 @@ gauss_points = 2;          % Gauss points in 1D formula
 %                 domain (staircase boundary, no partly filled cells)
 % 'gauss_points': every Gauss point inside the domain is kept (cells cut by the boundary
 %                 can hold a single particle, whose outer nodes then get screened/pinned)
-SEEDING = 'whole_cells';
+SEEDING = 'gauss_points';
 
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
