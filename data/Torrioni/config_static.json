@@ -24,7 +24,7 @@
   "restart_every_step_tstart": -1,
   "restart_every_step_tstop": -1,
   "boundary_alpha": 3.0,
-  "elasticity_diag_reg": 0.0,
+  "elasticity_diag_reg": 1.0,
   "phasefield_diag_reg": 0.0,
   "tol_ph": 1e-06,
   "tol_el": 1e-05,

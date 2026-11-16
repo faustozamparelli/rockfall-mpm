@@ -50,9 +50,11 @@ gauss_points = 2;          % Gauss points in 1D formula
 
 % 'whole_cells' : a cell is seeded with all its Gauss points if its centre is inside the
 %                 domain (staircase boundary, no partly filled cells)
-% 'gauss_points': every Gauss point inside the domain is kept (cells cut by the boundary
-%                 can hold a single particle, whose outer nodes then get screened/pinned)
+% 'gauss_points': every Gauss point inside the domain is kept, but a cut cell left with
+%                 fewer than MIN_PTS_PER_CUT_CELL points is dropped (one point leaves
+%                 zero-energy modes in the cell, i.e. a singular stiffness matrix)
 SEEDING = 'gauss_points';
+MIN_PTS_PER_CUT_CELL = 2;
 
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
@@ -138,6 +140,14 @@ switch SEEDING
     case 'gauss_points'
         inside = inpolygon(mat_points(:,1), mat_points(:,2), ...
                            FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y);
+        % one row per cell (cell index fastest in X(:)), drop cells with too few points
+        inside_cell = reshape(inside, nCells, nq);
+        n_in = sum(inside_cell, 2);
+        fprintf('Cut cells with 1/2/3 points: %d/%d/%d; dropped (< %d points): %d cells, %d points\n', ...
+            sum(n_in == 1), sum(n_in == 2), sum(n_in == 3), MIN_PTS_PER_CUT_CELL, ...
+            sum(n_in > 0 & n_in < MIN_PTS_PER_CUT_CELL), sum(n_in(n_in < MIN_PTS_PER_CUT_CELL)));
+        inside_cell(n_in < MIN_PTS_PER_CUT_CELL, :) = false;
+        inside = inside_cell(:);
         material_id = material_at(mat_points(:,1), mat_points(:,2), MATERIAL_REGIONS);
     otherwise
         error('Unknown SEEDING ''%s'' (use ''whole_cells'' or ''gauss_points'')', SEEDING);

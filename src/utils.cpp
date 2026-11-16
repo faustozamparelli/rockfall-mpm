@@ -656,6 +656,11 @@ void append_conditioning_row(const std::string& output_dir,
         max_du = std::max(max_du, du);
     }
 
+    // cells holding a single particle: zero-energy modes, singular K without stabilization
+    std::vector<int> ptcls_in_cell(ptcls.grid.num_rows() * ptcls.grid.num_cols(), 0);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) ++ptcls_in_cell[ptcls.ptcl_to_grd[ip]];
+    const idx_t n_cells_1ptcl = std::count(ptcls_in_cell.begin(), ptcls_in_cell.end(), 1);
+
     auto node_x = [&](idx_t n) { return static_cast<double>(n / nodes_per_col) * hx; };
     auto node_y = [&](idx_t n) { return static_cast<double>(n % nodes_per_col) * hy; };
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -663,7 +668,7 @@ void append_conditioning_row(const std::string& output_dir,
     std::ofstream out = open_csv_log(output_dir + "conditioning.csv",
         "step,ext_it,int_it,n_free,solver,backward_err,lambda_min,lambda_max,kappa,it_min,it_max,"
         "x_vmin,y_vmin,VI_frac_at_vmin,min_VI_frac,x_min_VI,y_min_VI,"
-        "n_VI_lt_5pc,n_VI_lt_1pc,n_VI_lt_0p1pc,max_Du_weak,max_Du_rest");
+        "n_VI_lt_5pc,n_VI_lt_1pc,n_VI_lt_0p1pc,max_Du_weak,max_Du_rest,n_cells_1ptcl");
     out << step << "," << ext_it << "," << int_it << "," << n_free << ","
         << (ce.solver.empty() ? "none" : ce.solver) << ","
         << std::scientific << std::setprecision(6) << ce.backward_err << ",";
@@ -685,12 +690,13 @@ void append_conditioning_row(const std::string& output_dir,
         out << nan << "," << nan << "," << nan << ",";
     }
     out << n_lt_5 << "," << n_lt_1 << "," << n_lt_01 << ","
-        << max_du_weak << "," << max_du_rest << "\n";
+        << max_du_weak << "," << max_du_rest << "," << n_cells_1ptcl << "\n";
 
     std::cout << "    Conditioning: lambda_min = " << std::scientific << std::setprecision(3)
               << (ce.valid ? ce.lambda_min : nan) << ", lambda_max = " << (ce.valid ? ce.lambda_max : nan)
               << ", kappa = " << (ce.valid ? ce.lambda_max / ce.lambda_min : nan)
               << " | min V_I = " << min_frac << " cell, nodes < 5%: " << n_lt_5
+              << ", 1-particle cells: " << n_cells_1ptcl
               << std::defaultfloat << "\n";
 }
 

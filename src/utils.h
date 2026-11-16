@@ -169,7 +169,8 @@ idx_t flag_particles_leaving_grid(const particles_t& ptcls,
 // elasticity solve, the node where its lambda_min eigenvector peaks, and the support of the
 // nodes with free DOFs (V_I as a fraction of a cell). "Weak" nodes have V_I below 5% of a
 // cell; max_Du_weak / max_Du_rest compare their displacement increment (grid_vars Dux, Duy,
-// current load step) with that of all other free nodes.
+// current load step) with that of all other free nodes. n_cells_1ptcl counts the cells
+// holding exactly one particle.
 void append_conditioning_row(const std::string& output_dir,
                              int step, int ext_it, int int_it,
                              const LinearSolver::ConditioningEstimate& ce,
