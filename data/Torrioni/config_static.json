@@ -24,7 +24,7 @@
   "restart_every_step_tstart": -1,
   "restart_every_step_tstop": -1,
   "boundary_alpha": 3.0,
-  "elasticity_diag_reg": 1.0,
+  "elasticity_diag_reg": 0.0,
   "phasefield_diag_reg": 0.0,
   "tol_ph": 1e-06,
   "tol_el": 1e-05,
@@ -32,8 +32,9 @@
   "update_particle_volume": true,
   "k_p_override": 1e-06,
   "gravity_ramp_steps": 10,
-  "min_nodal_volume_frac": 0.0,
+  "min_nodal_volume_frac": 0.05,
   "freeze_history": true,
   "water_pressure": false,
-  "track_conditioning": true
+  "track_conditioning": true,
+  "aggregate_weak_nodes": true
 }

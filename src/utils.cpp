@@ -619,7 +619,8 @@ void append_conditioning_row(const std::string& output_dir,
                              const ElasticityDOFMapping& dof_map,
                              const std::vector<double>& nodal_volume,
                              const std::map<std::string, std::vector<double>>& grid_vars,
-                             const particles_t& ptcls) {
+                             const particles_t& ptcls,
+                             const WeakNodeAggregation* agg) {
     // the screening threshold used so far, kept as the reference for "weak"
     constexpr double weak_frac = 0.05;
     const double hx = ptcls.grid.hx();
@@ -628,13 +629,14 @@ void append_conditioning_row(const std::string& output_dir,
     const idx_t nodes_per_col = ptcls.grid.num_rows() + 1;   // node = row + col * nodes_per_col
     const auto& Dux = grid_vars.at("Dux");
     const auto& Duy = grid_vars.at("Duy");
-    const idx_t n_free = dof_map.ndofs.x + dof_map.ndofs.y;
+    const idx_t n_free = agg ? agg->n_free_red : dof_map.ndofs.x + dof_map.ndofs.y;
 
-    // free DOF where the lambda_min eigenvector peaks (x DOFs first, then y DOFs)
-    idx_t k_peak = -1;
-    if (ce.valid) ce.v_min.head(n_free).cwiseAbs().maxCoeff(&k_peak);
+    // lambda_min eigenvector in the full layout
+    Eigen::VectorXd v_min;
+    if (ce.valid) v_min = agg ? Eigen::VectorXd(agg->T * ce.v_min) : ce.v_min;
 
     idx_t node_peak = -1, node_min = -1;
+    double v_peak = 0.0;
     double min_frac = std::numeric_limits<double>::infinity();
     idx_t n_lt_5 = 0, n_lt_1 = 0, n_lt_01 = 0;
     double max_du_weak = 0.0, max_du_rest = 0.0;
@@ -642,18 +644,22 @@ void append_conditioning_row(const std::string& output_dir,
         const idx_t px = dof_map.pivot.x[n];
         const idx_t py = dof_map.pivot.y[n];
         if (px <= 0 && py <= 0) continue;   // no free DOF
-        if ((px > 0 && px - 1 == k_peak) || (py > 0 && dof_map.ndofs.x + py - 1 == k_peak))
-            node_peak = n;
-
         const double frac = nodal_volume[n] / cell;
-        if (frac < min_frac) { min_frac = frac; node_min = n; }
-        if (frac < 0.05)  ++n_lt_5;
-        if (frac < 0.01)  ++n_lt_1;
-        if (frac < 0.001) ++n_lt_01;
 
         const double du = std::hypot(Dux[n], Duy[n]);
         double& max_du = (frac < weak_frac) ? max_du_weak : max_du_rest;
         max_du = std::max(max_du, du);
+
+        if (agg && agg->weak_node[n]) continue;   // no unknowns of its own
+        if (ce.valid) {
+            const double vx = (px > 0) ? std::abs(v_min[px - 1]) : 0.0;
+            const double vy = (py > 0) ? std::abs(v_min[dof_map.ndofs.x + py - 1]) : 0.0;
+            if (std::max(vx, vy) > v_peak) { v_peak = std::max(vx, vy); node_peak = n; }
+        }
+        if (frac < min_frac) { min_frac = frac; node_min = n; }
+        if (frac < 0.05)  ++n_lt_5;
+        if (frac < 0.01)  ++n_lt_1;
+        if (frac < 0.001) ++n_lt_01;
     }
 
     // cells holding a single particle: zero-energy modes, singular K without stabilization
@@ -668,7 +674,8 @@ void append_conditioning_row(const std::string& output_dir,
     std::ofstream out = open_csv_log(output_dir + "conditioning.csv",
         "step,ext_it,int_it,n_free,solver,backward_err,lambda_min,lambda_max,kappa,it_min,it_max,"
         "x_vmin,y_vmin,VI_frac_at_vmin,min_VI_frac,x_min_VI,y_min_VI,"
-        "n_VI_lt_5pc,n_VI_lt_1pc,n_VI_lt_0p1pc,max_Du_weak,max_Du_rest,n_cells_1ptcl");
+        "n_VI_lt_5pc,n_VI_lt_1pc,n_VI_lt_0p1pc,max_Du_weak,max_Du_rest,n_cells_1ptcl,"
+        "n_weak,n_aggregated,n_pinned,max_weight");
     out << step << "," << ext_it << "," << int_it << "," << n_free << ","
         << (ce.solver.empty() ? "none" : ce.solver) << ","
         << std::scientific << std::setprecision(6) << ce.backward_err << ",";
@@ -690,7 +697,9 @@ void append_conditioning_row(const std::string& output_dir,
         out << nan << "," << nan << "," << nan << ",";
     }
     out << n_lt_5 << "," << n_lt_1 << "," << n_lt_01 << ","
-        << max_du_weak << "," << max_du_rest << "," << n_cells_1ptcl << "\n";
+        << max_du_weak << "," << max_du_rest << "," << n_cells_1ptcl << ","
+        << (agg ? agg->n_weak : 0) << "," << (agg ? agg->n_aggregated : 0) << ","
+        << (agg ? agg->n_pinned : 0) << "," << (agg ? agg->max_weight : 0.0) << "\n";
 
     std::cout << "    Conditioning: lambda_min = " << std::scientific << std::setprecision(3)
               << (ce.valid ? ce.lambda_min : nan) << ", lambda_max = " << (ce.valid ? ce.lambda_max : nan)

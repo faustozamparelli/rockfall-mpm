@@ -124,6 +124,12 @@ struct RunConfig {
     // behaviour); 0.03 removes the support-driven ill-conditioning without touching real nodes.
     double min_nodal_volume_frac{};
 
+    // Quasi-static only: instead of pinning the nodes below min_nodal_volume_frac, extend them
+    // (and the nodes touching only one-particle cells) from a nearby root cell and solve
+    // T^T K T u = T^T r (see Aggregation.h). min_nodal_volume_frac is then the weak-node
+    // threshold. Optional key, default false.
+    bool aggregate_weak_nodes{};
+
     // Keep the history field H_p as read from the input file (e.g. the initial H_0 of the
     // pre-existing fractures): the phase field is solved from it, but H is never updated.
     // Gives the equilibrium of a body with prescribed, non-propagating cracks. Only matters
@@ -233,6 +239,7 @@ inline void load_config(RunConfig& s, const nlohmann::json& j) {
     j.at("freeze_history").get_to(s.freeze_history);
     j.at("water_pressure").get_to(s.water_pressure);
     if (j.contains("track_conditioning")) j.at("track_conditioning").get_to(s.track_conditioning);
+    if (j.contains("aggregate_weak_nodes")) j.at("aggregate_weak_nodes").get_to(s.aggregate_weak_nodes);
 
     if (s.water_pressure) {
         std::vector<std::string> missing_water;
@@ -545,7 +552,8 @@ inline RunConfig resolve_run_settings(int argc, char** argv) {
               << "Min nodal support for a free DOF     : "
               << (settings.min_nodal_volume_frac > 0.0
                       ? std::to_string(settings.min_nodal_volume_frac) + " of a cell"
-                      : std::string("none (every touched node gets DOFs)")) << "\n"
+                      : std::string("none (every touched node gets DOFs)"))
+              << (settings.aggregate_weak_nodes ? " -> weak nodes aggregated" : "") << "\n"
               << "Conditioning tracking                 : "
               << (settings.track_conditioning ? "on (conditioning.csv)" : "off") << "\n"
               << "History field H                       : "

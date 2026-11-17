@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <iomanip>
+#include <limits>
 #include <cmath>
 #include <chrono>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <Eigen/Sparse>
 #include "mpm_data.h"
 #include "ElasticityAssembler.h"
+#include "Aggregation.h"
 #include "LinearSolver.h"
 #include "PhaseFieldAssembler.h"
 #include "utils.h"
@@ -149,6 +151,8 @@ int main(int argc, char** argv) {
                                             "step,ext_it,int_it,res_norm");
     std::ofstream res_ph_out = open_csv_log(settings.output_dir + "residuals_phasefield.csv",
                                             "step,ext_it,res_norm");
+    std::ofstream eq_defect_out = open_csv_log(settings.output_dir + "equilibrium_defect.csv",
+                                               "step,load_factor_prev,defect_norm,f_ext_norm,defect_rel");
     if (settings.start_step == 0) {
         append_load_path_row(settings.output_dir, 0, 0.0);
     }
@@ -190,10 +194,17 @@ int main(int argc, char** argv) {
         const double min_nodal_volume =
             settings.min_nodal_volume_frac * ptcls.grid.hx() * ptcls.grid.hy();
 
-        // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y]
+        // 2c) Compute DOF mapping for elasticity [active_x, active_y, dirichlet_x, dirichlet_y].
+        // With aggregation every touched node keeps its DOFs (full layout) and the weak ones
+        // are extended through T instead of being pinned.
+        const bool aggregate = settings.aggregate_weak_nodes && !settings.is_transient;
         const auto t_dof_el_start = clock::now();
         auto EL_dof_map = EL_assembler.compute_elasticity_dof_mapping(
-            ptcls, bc_info, bc_info_val, nodal_volume, min_nodal_volume);
+            ptcls, bc_info, bc_info_val, nodal_volume, aggregate ? 0.0 : min_nodal_volume);
+        WeakNodeAggregation aggregation;
+        if (aggregate) {
+            aggregation = build_weak_node_aggregation(ptcls, EL_dof_map, nodal_volume, min_nodal_volume);
+        }
         add_timing("dof_mapping_elasticity", t_dof_el_start);
         idx_t EL_system_size = EL_dof_map.total_size;
 
@@ -201,15 +212,6 @@ int main(int argc, char** argv) {
         const auto t_dof_pf_start = clock::now();
         auto PF_dof_map = PF_assembler.compute_phasefield_dof_mapping(ptcls);
         add_timing("dof_mapping_phasefield", t_dof_pf_start);
-
-        // 2e) Before cleaning the grid vars, compute external forces at beginning of time step
-        Eigen::VectorXd F_ext_0(EL_system_size); 
-        if (current_step == 1) {
-            F_ext_0 = Eigen::VectorXd::Zero(EL_system_size);
-         } else {
-            F_ext_0 = EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_x_g", 0, EL_dof_map) + 
-                    EL_assembler.map_gridvar_to_dof_vec(grid_vars, "f_ext_y_g", 1, EL_dof_map);
-         }
 
         // 2f) clean grid variables
         for (auto& [name, values] : grid_vars) {
@@ -220,14 +222,26 @@ int main(int argc, char** argv) {
         // positions have not moved since, so it is the same field)
         grid_vars["V_I_g"] = nodal_volume;
 
-         //external forces for current time step
-        // The body force is scaled by the gravity ramp load factor; F_ext_0 above already
-        // carries the previous step's factor, so DF_ext is the increment
         const double body_force_factor = gravity_load_factor(current_step, settings.gravity_ramp_steps);
         if (settings.gravity_ramp_steps > 0) {
             std::cout << "  Gravity load factor: " << std::fixed << std::setprecision(4)
                       << body_force_factor << std::defaultfloat << "\n";
         }
+
+        // 2h) External force at the start of the step: previous load factor, current particle
+        // positions. Same configuration as F_int_0, so their difference is the true equilibrium
+        // defect of the committed state.
+        const double load_factor_prev = current_step > 1
+            ? gravity_load_factor(current_step - 1, settings.gravity_ramp_steps) : 0.0;
+        Eigen::VectorXd F_ext_0 = Eigen::VectorXd::Zero(EL_system_size);
+        if (!settings.is_transient && current_step > 1) {
+            F_ext_0 = EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
+                                                                load_factor_prev);
+            for (const char* g : {"f_ext_x_g", "f_ext_y_g"})   // p2g accumulates
+                std::fill(grid_vars[g].begin(), grid_vars[g].end(), 0.0);
+        }
+
+        // External force for the current step
         F_ext =EL_assembler.assemble_global_force_vector(ptcls, grid_vars, EL_dof_map,
                                                           body_force_factor);
         // increment of external forces  -  non zero only in the degrees of freedom
@@ -264,6 +278,21 @@ int main(int argc, char** argv) {
         committed_stress_state.sxy = ptcls.dprops.at("sigma_xy_p");
         Eigen::VectorXd F_int_0(EL_system_size);
         F_int_0 = EL_assembler.compute_internal_forces(ptcls, committed_stress_state, particle_Bmatrices, grid_vars, EL_dof_map);
+
+        if (!settings.is_transient) {
+            // Equilibrium defect carried into this step: r_inc = r_tot - (F_ext_0 - F_int_0)
+            const idx_t n_free_el = EL_dof_map.ndofs.x + EL_dof_map.ndofs.y;
+            const double defect = (F_ext_0 - F_int_0).head(n_free_el).norm();
+            const double f_norm = F_ext.head(n_free_el).norm();
+            const double rel = f_norm > 0.0 ? defect / f_norm : std::numeric_limits<double>::quiet_NaN();
+            std::cout << "  Equilibrium defect carried into the step: " << std::scientific
+                      << std::setprecision(3) << defect;
+            if (f_norm > 0.0) std::cout << " (" << rel << " of |F_ext|)";
+            std::cout << std::defaultfloat << "\n";
+            eq_defect_out << current_step << "," << load_factor_prev << "," << std::scientific
+                          << std::setprecision(10) << defect << "," << f_norm << "," << rel << "\n";
+            eq_defect_out.flush();
+        }
 
         const auto t_ext_loop_start = clock::now();
         if (!settings.is_transient) {
@@ -352,10 +381,22 @@ int main(int argc, char** argv) {
 
                         // 4d) Solve linear system K * du = res_u
                         const auto t_el_solve_start = clock::now();
-                        if (settings.track_conditioning) {
-                            linear_solver.request_conditioning_estimate(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y);
+                        Eigen::VectorXd du;
+                        if (aggregate) {
+                            // Galerkin on V_agg: T^T K T du_red = T^T r, du = T du_red
+                            const auto& T = aggregation.T;
+                            const Eigen::SparseMatrix<double> K_red = T.transpose() * (K_el * T);
+                            const Eigen::VectorXd res_red = T.transpose() * res_u;
+                            if (settings.track_conditioning) {
+                                linear_solver.request_conditioning_estimate(aggregation.n_free_red);
+                            }
+                            du = T * linear_solver.solve(K_red, K_penalty, res_red, "Elasticity Problem", current_step, settings.output_dir);
+                        } else {
+                            if (settings.track_conditioning) {
+                                linear_solver.request_conditioning_estimate(EL_dof_map.ndofs.x + EL_dof_map.ndofs.y);
+                            }
+                            du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.output_dir);
                         }
-                        Eigen::VectorXd du = linear_solver.solve(K_el, K_penalty, res_u,"Elasticity Problem", current_step, settings.output_dir);
                         add_timing("elasticity_linear_solve", t_el_solve_start);
 
                         const auto t_update_start = clock::now();
@@ -366,7 +407,8 @@ int main(int argc, char** argv) {
                         if (settings.track_conditioning) {
                             append_conditioning_row(settings.output_dir, current_step, ext_it, int_it,
                                                     linear_solver.last_conditioning(), EL_dof_map,
-                                                    nodal_volume, grid_vars, ptcls);
+                                                    nodal_volume, grid_vars, ptcls,
+                                                    aggregate ? &aggregation : nullptr);
                         }
 
                         // 4f) Compute strain state from displacement increment
@@ -394,8 +436,10 @@ int main(int argc, char** argv) {
                         add_timing("elasticity_state_update", t_update_start);
 
                     
-                        // 4j) Check convergence
-                        double res_el_norm = res_u.norm();  // L2 norm
+                        // 4j) Check convergence. With aggregation the equations solved are T^T r = 0;
+                        // the weak-DOF components of r are redistributed, not required to vanish.
+                        const double res_el_norm = aggregate ? (aggregation.T.transpose() * res_u).norm()
+                                                             : res_u.norm();
 
                         std::cout << "    Residual norm: "
                                 << std::scientific << std::setprecision(6)
