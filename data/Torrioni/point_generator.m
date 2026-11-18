@@ -194,7 +194,7 @@ FRACTURES = struct( ...
 
 % Strongly imposed boundary conditions (on grid nodes)
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true,...
-    'fix_right_x', true, 'fix_right_y', false);
+    'fix_right_x', false, 'fix_right_y', false);
 
 g=-9.81;                                % m/s^2
 
