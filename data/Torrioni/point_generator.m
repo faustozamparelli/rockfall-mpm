@@ -56,6 +56,11 @@ gauss_points = 2;          % Gauss points in 1D formula
 SEEDING = 'gauss_points';
 MIN_PTS_PER_CUT_CELL = 2;
 
+% Toe of the conglomerate (lowest vertex shared with the debris): cut by a straight
+% segment between the points TOE_CHAMFER m along its two edges; the chip goes to the
+% debris. Removes the sharp stiff corner. 0 = sharp toe.
+TOE_CHAMFER = 2.0;         % m
+
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
 % slightly right of x = 0. The same shift must be applied to the fracture polylines.
@@ -65,6 +70,10 @@ origin(1) = max(full_domain_coords(:,1)) - ceil(width / cell_size) * cell_size;
 full_domain_coords = full_domain_coords - origin;
 
 FULL_DOMAIN = region(full_domain_coords(:,1).', full_domain_coords(:,2).');
+
+if TOE_CHAMFER > 0
+    regions_data = chamfer_toe(regions_data, 3, 4, TOE_CHAMFER);   % materials 3 = conglomerate, 4 = debris
+end
 
 % One region per piece; pieces smaller than a cell are slivers and are dropped
 piece_ids = unique(regions_data(:,4));
@@ -456,6 +465,40 @@ function [points, weights] = get_gauss_quadrature(n)
         otherwise
             error('Gauss quadrature only supports 1-5 points');
     end
+end
+
+function R = chamfer_toe(R, mat_c, mat_d, a)
+    % Replace the lowest vertex V shared by the mat_c and mat_d polygons with T1, T2,
+    % at distance a from V along the two mat_c edges; the cut chip goes to mat_d.
+    pc = unique(R(R(:,3) == mat_c, 4)); pd = unique(R(R(:,3) == mat_d, 4));
+    assert(isscalar(pc) && isscalar(pd), 'chamfer_toe: expected one piece per material');
+    rc = find(R(:,4) == pc); rd = find(R(:,4) == pd);
+    P = R(rc, 1:2); Q = R(rd, 1:2);
+    shared = find(ismembertol(P, Q, 1e-9, 'ByRows', true, 'DataScale', 1));
+    assert(~isempty(shared), 'chamfer_toe: the polygons share no vertex');
+    [~, m] = min(P(shared, 2)); k = shared(m); V = P(k,:);
+    n = size(P, 1); A = P(mod(k-2, n) + 1, :); B = P(mod(k, n) + 1, :);
+    assert(a < norm(A - V) && a < norm(B - V), 'chamfer_toe: cut longer than an edge');
+    T1 = V + a * (A - V) / norm(A - V);
+    T2 = V + a * (B - V) / norm(B - V);
+    [~, j] = ismembertol(V, Q, 1e-9, 'ByRows', true, 'DataScale', 1);
+    % equally oriented neighbours run along their shared edges in opposite directions
+    if sign(signed_area(P)) == sign(signed_area(Q)), Tq = [T2; T1]; else, Tq = [T1; T2]; end
+    Pn = [P(1:k-1,:); T1; T2; P(k+1:end,:)];
+    Qn = [Q(1:j-1,:); Tq; Q(j+1:end,:)];
+    chip = abs(signed_area([V; T1; T2]));
+    % tolerance: regions.txt is rounded to 1e-4 m, so V is not exactly on its neighbours' lines
+    assert(abs(abs(signed_area(P)) - abs(signed_area(Pn)) - chip) < 1e-3 && ...
+           abs(abs(signed_area(Qn)) - abs(signed_area(Q)) - chip) < 1e-3, ...
+           'chamfer_toe: chip not moved consistently');
+    fprintf('Toe chamfer %.2f m at (%.3f, %.3f): wedge %.1f deg, chip %.2f m^2 to the debris\n', ...
+        a, V(1), V(2), acosd(dot(A - V, B - V) / (norm(A - V) * norm(B - V))), chip);
+    R([rc; rd], :) = [];
+    R = [R; Pn, repmat([mat_c, pc], size(Pn, 1), 1); Qn, repmat([mat_d, pd], size(Qn, 1), 1)];
+end
+
+function s = signed_area(P)
+    s = 0.5 * sum(P(:,1) .* circshift(P(:,2), -1) - circshift(P(:,1), -1) .* P(:,2));
 end
 
 function id = material_at(x, y, material_regions)
