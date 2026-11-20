@@ -59,7 +59,7 @@ MIN_PTS_PER_CUT_CELL = 2;
 % Toe of the conglomerate (lowest vertex shared with the debris): cut by a straight
 % segment between the points TOE_CHAMFER m along its two edges; the chip goes to the
 % debris. Removes the sharp stiff corner. 0 = sharp toe.
-TOE_CHAMFER = 2.0;         % m
+TOE_CHAMFER = 4.0;         % m
 
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
