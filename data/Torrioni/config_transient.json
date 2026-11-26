@@ -16,7 +16,7 @@
   "n_ext_it": 100,
   "n_int_it": 100,
 
-  "export_every_steps": 1,
+  "export_every_steps": 200,
   "export_window_every": 50,
   "export_every_step_tstart": -1,
   "export_every_step_tstop": -1,

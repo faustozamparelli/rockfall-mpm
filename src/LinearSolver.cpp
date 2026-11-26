@@ -18,6 +18,59 @@ std::string sanitize_prob_name(std::string text) {
     }
     return text;
 }
+
+// Zero the decoupled trailing rows and normalise
+void restrict_and_normalize(Eigen::VectorXd& v, Eigen::Index n_free) {
+    v.tail(v.size() - n_free).setZero();
+    v /= v.norm();
+}
+
+// Extreme eigenvalues of the leading n_free block of K: power iteration for the largest,
+// inverse iteration through the existing factorization (solve) for the smallest.
+template <class Solve>
+void estimate_extreme_eigenvalues(const Eigen::SparseMatrix<double>& K,
+                                  Eigen::Index n_free,
+                                  Solve&& solve,
+                                  int power_max_it,
+                                  int inverse_max_it,
+                                  double rel_tol,
+                                  LinearSolver::ConditioningEstimate& ce) {
+    if (n_free <= 0) return;
+    const Eigen::Index n = K.rows();
+
+    Eigen::VectorXd v = Eigen::VectorXd::Random(n);
+    restrict_and_normalize(v, n_free);
+    double lam = 0.0;
+    for (int it = 1; it <= power_max_it; ++it) {
+        Eigen::VectorXd w = K * v;
+        const double lam_new = v.dot(w);
+        v = std::move(w);
+        restrict_and_normalize(v, n_free);
+        ce.it_max = it;
+        const bool converged = std::abs(lam_new - lam) <= rel_tol * std::abs(lam_new);
+        lam = lam_new;
+        if (converged) break;
+    }
+    ce.lambda_max = lam;
+
+    v = Eigen::VectorXd::Random(n);
+    restrict_and_normalize(v, n_free);
+    lam = 0.0;
+    for (int it = 1; it <= inverse_max_it; ++it) {
+        Eigen::VectorXd w = solve(v);
+        if (!w.allFinite()) return;
+        v = std::move(w);
+        restrict_and_normalize(v, n_free);
+        const double lam_new = v.dot(K * v);
+        ce.it_min = it;
+        const bool converged = std::abs(lam_new - lam) <= rel_tol * std::abs(lam_new);
+        lam = lam_new;
+        if (converged) break;
+    }
+    ce.lambda_min = lam;
+    ce.v_min = std::move(v);
+    ce.valid = true;
+}
 }
 
 // Constructor
@@ -28,10 +81,16 @@ void LinearSolver::set_strategy(Strategy strategy) {
     strategy_ = strategy;
 }
 
+void LinearSolver::request_conditioning_estimate(Eigen::Index n_free) {
+    estimate_next_ = true;
+    cond_n_free_ = n_free;
+}
+
 bool LinearSolver::try_cholesky(const Eigen::SparseMatrix<double>& K,
                                 const Eigen::VectorXd& f,
                                 Eigen::VectorXd& x,
-                                std::string& reason) {
+                                std::string& reason,
+                                bool estimate) {
     const double K_norm = K.norm();
 
     // CHOLMOD reads only one triangle, so an asymmetric K would be solved silently wrong
@@ -69,6 +128,14 @@ bool LinearSolver::try_cholesky(const Eigen::SparseMatrix<double>& K,
         return false;
     }
 
+    if (estimate) {
+        cond_.solver = "CholmodSupernodalLLT";
+        cond_.backward_err = backward_err;
+        estimate_extreme_eigenvalues(K, cond_n_free_,
+            [&](const Eigen::VectorXd& b) { return Eigen::VectorXd(llt.solve(b)); },
+            power_max_it_, inverse_max_it_, eig_rel_tol_, cond_);
+    }
+
     x = std::move(sol);
     return true;
 }
@@ -93,11 +160,16 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
 
     Eigen::VectorXd solution;
 
+    // a requested estimate applies to this solve only
+    const bool estimate = estimate_next_;
+    estimate_next_ = false;
+    cond_ = ConditioningEstimate{};
+
     auto skipped = cholesky_skipped_at_step_.find(prob_name);
     const bool skip_cholesky = (skipped != cholesky_skipped_at_step_.end() && skipped->second == time_step);
     if (!skip_cholesky) {
         std::string reason;
-        if (try_cholesky(K_local, f, solution, reason)) {
+        if (try_cholesky(K_local, f, solution, reason, estimate)) {
             const auto t_chol = clock::now();
             std::cout << "      " << prob_name << " linear system solved successfully"
                       << " | solver=CholmodSupernodalLLT"
@@ -143,6 +215,21 @@ Eigen::VectorXd LinearSolver::solve(const Eigen::SparseMatrix<double>& K,
     if (!solve_ok) {
         std::cerr << "    ERROR: " << prob_name << " solve failed!" << std::endl;
         return Eigen::VectorXd::Zero(f.size());
+    }
+
+    if (estimate) {
+        cond_.solver = solver_name;
+        cond_.backward_err = (K_local * solution - f).norm()
+            / (K_local.norm() * solution.norm() + f.norm() + backward_err_denom_floor_);
+        if (used_umfpack) {
+            estimate_extreme_eigenvalues(K_local, cond_n_free_,
+                [&](const Eigen::VectorXd& b) { return Eigen::VectorXd(umfpack_solver.solve(b)); },
+                power_max_it_, inverse_max_it_, eig_rel_tol_, cond_);
+        } else {
+            estimate_extreme_eigenvalues(K_local, cond_n_free_,
+                [&](const Eigen::VectorXd& b) { return Eigen::VectorXd(sparse_lu_solver.solve(b)); },
+                power_max_it_, inverse_max_it_, eig_rel_tol_, cond_);
+        }
     }
 
     const auto t_factor_ms = sec(t1 - t0_lu).count();

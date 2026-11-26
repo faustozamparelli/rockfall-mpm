@@ -19,6 +19,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # --- Add Eigen library ---
 add_subdirectory(external/eigen)
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)   # restart checkpoints are compressed on several threads
 
 # --- SuiteSparse and OpenBLAS, built by external/build_deps.sh ---
 set(DEPS_PREFIX ${PROJECT_SOURCE_DIR}/external/install)
@@ -43,6 +44,7 @@ endforeach()
 
 # --- twinfall_core: everything but main(), shared by TWINFALL and the tests ---
 add_library(twinfall_core STATIC
+    ${PROJECT_SOURCE_DIR}/src/Aggregation.cpp
     ${PROJECT_SOURCE_DIR}/src/ElasticityAssembler.cpp
     ${PROJECT_SOURCE_DIR}/src/LinearSolver.cpp
     ${PROJECT_SOURCE_DIR}/src/PhaseFieldAssembler.cpp
@@ -56,7 +58,7 @@ target_include_directories(twinfall_core PUBLIC
     ${PROJECT_SOURCE_DIR}/external/eigen
 )
 target_link_libraries(twinfall_core PUBLIC
-    Eigen3::Eigen ZLIB::ZLIB SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)
+    Eigen3::Eigen ZLIB::ZLIB Threads::Threads SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)
 
 # --- The executable ---
 add_executable(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/src/main.cpp)

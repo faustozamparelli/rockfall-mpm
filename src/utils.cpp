@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <unordered_set>
 #include <utility>
@@ -11,6 +12,8 @@
 #include <stdexcept>
 #include <cmath>
 #include <deque>
+#include <functional>
+#include <future>
 
 namespace {
 // Water force: |grad c| below this over l0 leaves the normal of the shell undefined, no force
@@ -391,6 +394,33 @@ void exportEigenToCSV(const Eigen::SparseMatrix<Scalar>& matrix,
 
 // Explicit instantiations for sparse matrices
 template void exportEigenToCSV(const Eigen::SparseMatrix<double>&, const std::string&);
+
+namespace {
+// Checkpoint arrays are cut into slices of this many values, each formatted and compressed
+// on its own thread; memory in flight stays at a few slices, whatever the size of the run
+constexpr std::size_t checkpoint_values_per_slice = 1 << 18;
+constexpr std::size_t checkpoint_threads = 4;
+
+// `text` as one complete gzip member; members written one after another form a valid .gz file.
+// Level 1: on checkpoints, about 43% of the size at 1/5 of the time of the default level 6.
+std::string gzip_member(const std::string& text) {
+    z_stream zs{};
+    if (deflateInit2(&zs, 1, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        throw std::runtime_error("gzip: could not initialise the compressor");
+    }
+    std::string out(deflateBound(&zs, static_cast<uLong>(text.size())), '\0');
+    zs.next_in   = reinterpret_cast<Bytef*>(const_cast<char*>(text.data()));
+    zs.avail_in  = static_cast<uInt>(text.size());
+    zs.next_out  = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const int rc = deflate(&zs, Z_FINISH);
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+    if (rc != Z_STREAM_END) throw std::runtime_error("gzip: compression failed");
+    return out;
+}
+}
+
 void write_restart_checkpoint(const std::string& filename,
                               const particles_t& ptcls,
                               const std::map<std::string, std::vector<double>>& grid_vars,
@@ -401,26 +431,95 @@ void write_restart_checkpoint(const std::string& filename,
                               double F_load_top_accumulated_x,
                               double F_load_top_accumulated_y)
 {
-    nlohmann::json out;
-    out["num_particles"] = ptcls.num_particles;
-    out["x"] = ptcls.x;
-    out["y"] = ptcls.y;
-    out["dprops"] = ptcls.dprops;
-    out["iprops"] = ptcls.iprops;
-    out["grid_vars"] = grid_vars;
-    out["node_info"] = bc_info;
-    if (!bc_info_val.empty()) out["node_info_val"] = bc_info_val;
-    out["grid_properties"] = grid_properties;
-    out["saved_step"] = step;
-    
-    out["F_load_top_accumulated_x"] = F_load_top_accumulated_x;
-    out["F_load_top_accumulated_y"] = F_load_top_accumulated_y;
+    // 1) Split the JSON text into chunks: each produces its piece of text when called.
+    //    Literal text (keys, brackets) is held in `pending` and attached to the next chunk.
+    std::vector<std::function<std::string()>> chunks;
+    std::string pending;
+    auto flush_pending = [&]() {
+        chunks.push_back([text = std::move(pending)] { return text; });
+        pending.clear();
+    };
+    auto add_array = [&](const auto& values) {
+        using value_t = typename std::decay_t<decltype(values)>::value_type;
+        pending += '[';
+        for (std::size_t b = 0; b < values.size(); b += checkpoint_values_per_slice) {
+            const std::size_t e = std::min(values.size(), b + checkpoint_values_per_slice);
+            std::string prefix = std::move(pending) + (b > 0 ? "," : "");
+            pending.clear();
+            chunks.push_back([prefix = std::move(prefix), &values, b, e] {
+                std::string s = nlohmann::json(std::vector<value_t>(values.begin() + b,
+                                                                    values.begin() + e)).dump();
+                return prefix + s.substr(1, s.size() - 2);   // slice without its own brackets
+            });
+        }
+        pending += ']';
+    };
+    bool first = true;
+    auto add_key = [&](const std::string& key) {
+        pending += (first ? "{" : ",") + nlohmann::json(key).dump() + ":";
+        first = false;
+    };
+    auto add_value = [&](const std::string& key, const nlohmann::json& value) {
+        add_key(key);
+        pending += value.dump();
+    };
+    auto add_map = [&](const std::string& key, const auto& map) {
+        add_key(key);
+        pending += '{';
+        bool first_entry = true;
+        for (const auto& [name, values] : map) {
+            pending += (first_entry ? "" : ",") + nlohmann::json(name).dump() + ":";
+            add_array(values);
+            first_entry = false;
+        }
+        pending += '}';
+    };
 
-    std::ofstream outbuf(filename);
-    if (!outbuf.is_open()) {
-        throw std::runtime_error("Could not open restart checkpoint file for writing: " + filename);
+    add_value("num_particles", ptcls.num_particles);
+    add_key("x");  add_array(ptcls.x);
+    add_key("y");  add_array(ptcls.y);
+    add_map("dprops", ptcls.dprops);
+    add_map("iprops", ptcls.iprops);
+    add_map("grid_vars", grid_vars);
+    add_map("node_info", bc_info);
+    if (!bc_info_val.empty()) add_map("node_info_val", bc_info_val);
+    add_value("grid_properties", grid_properties);
+    add_value("saved_step", step);
+    add_value("F_load_top_accumulated_x", F_load_top_accumulated_x);
+    add_value("F_load_top_accumulated_y", F_load_top_accumulated_y);
+    pending += '}';
+    flush_pending();
+
+    // 2) Format and compress up to checkpoint_threads chunks at once, writing them in order.
+    //    Written to .tmp and renamed only once complete, so an interrupted save never leaves a
+    //    valid-looking checkpoint.
+    const std::string tmp_filename = filename + ".tmp";
+    std::ofstream out(tmp_filename, std::ios::binary);
+    if (!out.is_open()) {
+        throw std::runtime_error("Could not open restart checkpoint file for writing: " + tmp_filename);
     }
-    outbuf << std::setprecision(17) << out.dump();
+    std::deque<std::future<std::string>> in_flight;
+    auto write_oldest = [&]() {
+        const std::string member = in_flight.front().get();
+        in_flight.pop_front();
+        out.write(member.data(), static_cast<std::streamsize>(member.size()));
+    };
+    try {
+        for (const auto& chunk : chunks) {
+            if (in_flight.size() == checkpoint_threads) write_oldest();
+            in_flight.push_back(std::async(std::launch::async,
+                                           [&chunk] { return gzip_member(chunk()); }));
+        }
+        while (!in_flight.empty()) write_oldest();
+        out.close();
+        if (!out) throw std::runtime_error("Could not write restart checkpoint file: " + tmp_filename);
+    } catch (...) {
+        in_flight.clear();   // waits for the running threads before their data goes away
+        out.close();
+        std::filesystem::remove(tmp_filename);
+        throw;
+    }
+    std::filesystem::rename(tmp_filename, filename);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +611,102 @@ void compute_nodal_volume(const particles_t& ptcls,
                           std::map<std::string, std::vector<double>>& grid_vars,
                           idx_t num_nodes) {
     grid_vars["V_I_g"] = compute_nodal_volume(ptcls, num_nodes);
+}
+
+void append_conditioning_row(const std::string& output_dir,
+                             int step, int ext_it, int int_it,
+                             const LinearSolver::ConditioningEstimate& ce,
+                             const ElasticityDOFMapping& dof_map,
+                             const std::vector<double>& nodal_volume,
+                             const std::map<std::string, std::vector<double>>& grid_vars,
+                             const particles_t& ptcls,
+                             const WeakNodeAggregation* agg) {
+    // the screening threshold used so far, kept as the reference for "weak"
+    constexpr double weak_frac = 0.05;
+    const double hx = ptcls.grid.hx();
+    const double hy = ptcls.grid.hy();
+    const double cell = hx * hy;
+    const idx_t nodes_per_col = ptcls.grid.num_rows() + 1;   // node = row + col * nodes_per_col
+    const auto& Dux = grid_vars.at("Dux");
+    const auto& Duy = grid_vars.at("Duy");
+    const idx_t n_free = agg ? agg->n_free_red : dof_map.ndofs.x + dof_map.ndofs.y;
+
+    // lambda_min eigenvector in the full layout
+    Eigen::VectorXd v_min;
+    if (ce.valid) v_min = agg ? Eigen::VectorXd(agg->T * ce.v_min) : ce.v_min;
+
+    idx_t node_peak = -1, node_min = -1;
+    double v_peak = 0.0;
+    double min_frac = std::numeric_limits<double>::infinity();
+    idx_t n_lt_5 = 0, n_lt_1 = 0, n_lt_01 = 0;
+    double max_du_weak = 0.0, max_du_rest = 0.0;
+    for (idx_t n = 0; n < static_cast<idx_t>(nodal_volume.size()); ++n) {
+        const idx_t px = dof_map.pivot.x[n];
+        const idx_t py = dof_map.pivot.y[n];
+        if (px <= 0 && py <= 0) continue;   // no free DOF
+        const double frac = nodal_volume[n] / cell;
+
+        const double du = std::hypot(Dux[n], Duy[n]);
+        double& max_du = (frac < weak_frac) ? max_du_weak : max_du_rest;
+        max_du = std::max(max_du, du);
+
+        if (agg && agg->weak_node[n]) continue;   // no unknowns of its own
+        if (ce.valid) {
+            const double vx = (px > 0) ? std::abs(v_min[px - 1]) : 0.0;
+            const double vy = (py > 0) ? std::abs(v_min[dof_map.ndofs.x + py - 1]) : 0.0;
+            if (std::max(vx, vy) > v_peak) { v_peak = std::max(vx, vy); node_peak = n; }
+        }
+        if (frac < min_frac) { min_frac = frac; node_min = n; }
+        if (frac < 0.05)  ++n_lt_5;
+        if (frac < 0.01)  ++n_lt_1;
+        if (frac < 0.001) ++n_lt_01;
+    }
+
+    // cells holding a single particle: zero-energy modes, singular K without stabilization
+    std::vector<int> ptcls_in_cell(ptcls.grid.num_rows() * ptcls.grid.num_cols(), 0);
+    for (idx_t ip = 0; ip < ptcls.num_particles; ++ip) ++ptcls_in_cell[ptcls.ptcl_to_grd[ip]];
+    const idx_t n_cells_1ptcl = std::count(ptcls_in_cell.begin(), ptcls_in_cell.end(), 1);
+
+    auto node_x = [&](idx_t n) { return static_cast<double>(n / nodes_per_col) * hx; };
+    auto node_y = [&](idx_t n) { return static_cast<double>(n % nodes_per_col) * hy; };
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    std::ofstream out = open_csv_log(output_dir + "conditioning.csv",
+        "step,ext_it,int_it,n_free,solver,backward_err,lambda_min,lambda_max,kappa,it_min,it_max,"
+        "x_vmin,y_vmin,VI_frac_at_vmin,min_VI_frac,x_min_VI,y_min_VI,"
+        "n_VI_lt_5pc,n_VI_lt_1pc,n_VI_lt_0p1pc,max_Du_weak,max_Du_rest,n_cells_1ptcl,"
+        "n_weak,n_aggregated,n_pinned,max_weight");
+    out << step << "," << ext_it << "," << int_it << "," << n_free << ","
+        << (ce.solver.empty() ? "none" : ce.solver) << ","
+        << std::scientific << std::setprecision(6) << ce.backward_err << ",";
+    if (ce.valid) {
+        out << ce.lambda_min << "," << ce.lambda_max << "," << ce.lambda_max / ce.lambda_min << ","
+            << ce.it_min << "," << ce.it_max << ",";
+    } else {
+        out << nan << "," << nan << "," << nan << "," << ce.it_min << "," << ce.it_max << ",";
+    }
+    if (node_peak >= 0) {
+        out << node_x(node_peak) << "," << node_y(node_peak) << ","
+            << nodal_volume[node_peak] / cell << ",";
+    } else {
+        out << nan << "," << nan << "," << nan << ",";
+    }
+    if (node_min >= 0) {
+        out << min_frac << "," << node_x(node_min) << "," << node_y(node_min) << ",";
+    } else {
+        out << nan << "," << nan << "," << nan << ",";
+    }
+    out << n_lt_5 << "," << n_lt_1 << "," << n_lt_01 << ","
+        << max_du_weak << "," << max_du_rest << "," << n_cells_1ptcl << ","
+        << (agg ? agg->n_weak : 0) << "," << (agg ? agg->n_aggregated : 0) << ","
+        << (agg ? agg->n_pinned : 0) << "," << (agg ? agg->max_weight : 0.0) << "\n";
+
+    std::cout << "    Conditioning: lambda_min = " << std::scientific << std::setprecision(3)
+              << (ce.valid ? ce.lambda_min : nan) << ", lambda_max = " << (ce.valid ? ce.lambda_max : nan)
+              << ", kappa = " << (ce.valid ? ce.lambda_max / ce.lambda_min : nan)
+              << " | min V_I = " << min_frac << " cell, nodes < 5%: " << n_lt_5
+              << ", 1-particle cells: " << n_cells_1ptcl
+              << std::defaultfloat << "\n";
 }
 
 idx_t flag_particles_leaving_grid(const particles_t& ptcls,

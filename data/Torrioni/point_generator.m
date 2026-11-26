@@ -45,14 +45,23 @@ regions_data = readmatrix(fullfile(geometry_dir, 'regions.txt'), 'NumHeaderLines
 %         DOMAIN_CUT.y_bottom, DOMAIN_CUT.x_right, full_area, polyarea(full_domain_coords(:,1), full_domain_coords(:,2)));
 % end
 
-cell_size = 1/3;
+cell_size = 1/4;
 gauss_points = 2;          % Gauss points in 1D formula
 
 % 'whole_cells' : a cell is seeded with all its Gauss points if its centre is inside the
 %                 domain (staircase boundary, no partly filled cells)
-% 'gauss_points': every Gauss point inside the domain is kept (cells cut by the boundary
-%                 can hold a single particle, whose outer nodes then get screened/pinned)
-SEEDING = 'whole_cells';
+% 'gauss_points': every Gauss point inside the domain is kept, but a cut cell left with
+%                 fewer than MIN_PTS_PER_CUT_CELL points is dropped (one point leaves
+%                 zero-energy modes in the cell, i.e. a singular stiffness matrix)
+SEEDING = 'gauss_points';
+MIN_PTS_PER_CUT_CELL = 2;
+
+% Toe of the conglomerate (lowest vertex shared with the debris): replaced, between the
+% points TOE_CUT m along its two edges, by a straight segment ('chamfer') or by a circular
+% arc tangent to both edges ('fillet', radius TOE_CUT*tan(wedge/2)); the cut piece goes to
+% the debris. 0 = sharp toe.
+TOE_CUT = 3.57;             % m
+TOE_SHAPE = 'fillet';     % 'chamfer' or 'fillet'
 
 % Shift so the domain's bottom edge is y = 0 (the grid starts at (0,0)) and the
 % right edge (vertical cut, fixed) falls on a grid line; the left corner then sits
@@ -63,6 +72,10 @@ origin(1) = max(full_domain_coords(:,1)) - ceil(width / cell_size) * cell_size;
 full_domain_coords = full_domain_coords - origin;
 
 FULL_DOMAIN = region(full_domain_coords(:,1).', full_domain_coords(:,2).');
+
+if TOE_CUT > 0
+    regions_data = cut_toe(regions_data, 3, 4, TOE_CUT, TOE_SHAPE);   % materials 3 = conglomerate, 4 = debris
+end
 
 % One region per piece; pieces smaller than a cell are slivers and are dropped
 piece_ids = unique(regions_data(:,4));
@@ -138,6 +151,14 @@ switch SEEDING
     case 'gauss_points'
         inside = inpolygon(mat_points(:,1), mat_points(:,2), ...
                            FULL_DOMAIN.Borders.X, FULL_DOMAIN.Borders.Y);
+        % one row per cell (cell index fastest in X(:)), drop cells with too few points
+        inside_cell = reshape(inside, nCells, nq);
+        n_in = sum(inside_cell, 2);
+        fprintf('Cut cells with 1/2/3 points: %d/%d/%d; dropped (< %d points): %d cells, %d points\n', ...
+            sum(n_in == 1), sum(n_in == 2), sum(n_in == 3), MIN_PTS_PER_CUT_CELL, ...
+            sum(n_in > 0 & n_in < MIN_PTS_PER_CUT_CELL), sum(n_in(n_in < MIN_PTS_PER_CUT_CELL)));
+        inside_cell(n_in < MIN_PTS_PER_CUT_CELL, :) = false;
+        inside = inside_cell(:);
         material_id = material_at(mat_points(:,1), mat_points(:,2), MATERIAL_REGIONS);
     otherwise
         error('Unknown SEEDING ''%s'' (use ''whole_cells'' or ''gauss_points'')', SEEDING);
@@ -184,7 +205,7 @@ FRACTURES = struct( ...
 
 % Strongly imposed boundary conditions (on grid nodes)
 BOUNDARY_S = struct('fix_bottom_x', true, 'fix_bottom_y', true,...
-    'fix_right_x', true, 'fix_right_y', false);
+    'fix_right_x', false, 'fix_right_y', false);
 
 g=-9.81;                                % m/s^2
 
@@ -446,6 +467,58 @@ function [points, weights] = get_gauss_quadrature(n)
         otherwise
             error('Gauss quadrature only supports 1-5 points');
     end
+end
+
+function R = cut_toe(R, mat_c, mat_d, a, shape)
+    % Replace the lowest vertex V shared by the mat_c and mat_d polygons with a segment
+    % ('chamfer') or a tangent arc ('fillet') between T1, T2, at distance a from V along
+    % the two mat_c edges; the cut piece goes to mat_d.
+    pc = unique(R(R(:,3) == mat_c, 4)); pd = unique(R(R(:,3) == mat_d, 4));
+    assert(isscalar(pc) && isscalar(pd), 'cut_toe: expected one piece per material');
+    rc = find(R(:,4) == pc); rd = find(R(:,4) == pd);
+    P = R(rc, 1:2); Q = R(rd, 1:2);
+    shared = find(ismembertol(P, Q, 1e-9, 'ByRows', true, 'DataScale', 1));
+    assert(~isempty(shared), 'cut_toe: the polygons share no vertex');
+    [~, m] = min(P(shared, 2)); k = shared(m); V = P(k,:);
+    n = size(P, 1); A = P(mod(k-2, n) + 1, :); B = P(mod(k, n) + 1, :);
+    assert(a < norm(A - V) && a < norm(B - V), 'cut_toe: cut longer than an edge');
+    u1 = (A - V) / norm(A - V); u2 = (B - V) / norm(B - V);
+    th = acos(dot(u1, u2));                                % wedge angle at V
+    T1 = V + a * u1; T2 = V + a * u2;
+    switch shape
+        case 'chamfer'
+            T = [T1; T2];
+            label = sprintf('chamfer %.2f m', a);
+        case 'fillet'
+            r = a * tan(th / 2);
+            C = V + r / sin(th / 2) * (u1 + u2) / norm(u1 + u2);
+            a1 = atan2(T1(2) - C(2), T1(1) - C(1)); a2 = atan2(T2(2) - C(2), T2(1) - C(1));
+            da = mod(a2 - a1 + pi, 2 * pi) - pi;           % minor arc, the one facing V
+            phi = a1 + da * linspace(0, 1, max(2, ceil(r * abs(da) / 0.1)) + 1).';
+            T = C + r * [cos(phi), sin(phi)];
+            T([1 end], :) = [T1; T2];                      % exact tangent points
+            label = sprintf('fillet R = %.2f m (cut %.2f m)', r, a);
+        otherwise
+            error('cut_toe: unknown shape ''%s'' (use ''chamfer'' or ''fillet'')', shape);
+    end
+    [~, j] = ismembertol(V, Q, 1e-9, 'ByRows', true, 'DataScale', 1);
+    % equally oriented neighbours run along their shared edges in opposite directions
+    if sign(signed_area(P)) == sign(signed_area(Q)), Tq = flipud(T); else, Tq = T; end
+    Pn = [P(1:k-1,:); T; P(k+1:end,:)];
+    Qn = [Q(1:j-1,:); Tq; Q(j+1:end,:)];
+    chip = abs(signed_area([V; T]));
+    % tolerance: regions.txt is rounded to 1e-4 m, so V is not exactly on its neighbours' lines
+    assert(abs(abs(signed_area(P)) - abs(signed_area(Pn)) - chip) < 1e-3 && ...
+           abs(abs(signed_area(Qn)) - abs(signed_area(Q)) - chip) < 1e-3, ...
+           'cut_toe: cut piece not moved consistently');
+    fprintf('Toe %s at (%.3f, %.3f): wedge %.1f deg, %.2f m^2 to the debris\n', ...
+        label, V(1), V(2), rad2deg(th), chip);
+    R([rc; rd], :) = [];
+    R = [R; Pn, repmat([mat_c, pc], size(Pn, 1), 1); Qn, repmat([mat_d, pd], size(Qn, 1), 1)];
+end
+
+function s = signed_area(P)
+    s = 0.5 * sum(P(:,1) .* circshift(P(:,2), -1) - circshift(P(:,1), -1) .* P(:,2));
 end
 
 function id = material_at(x, y, material_regions)

@@ -11,6 +11,8 @@
 #include "DofMapping.h"
 #include "ElasticityAssembler.h"
 #include "RunConfig.h"
+#include "LinearSolver.h"
+#include "Aggregation.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
@@ -55,7 +57,10 @@ void export_state(const particles_t& ptcls,
 
 // Write a restart checkpoint: the full particle/grid/BC state needed to resume the run at
 // `step`, in the same JSON layout as an input DATA file (so a checkpoint can be fed straight
-// back in as data_file). Throws std::runtime_error if the file cannot be opened.
+// back in as data_file). Always gzip-compressed, so `filename` should end in .json.gz;
+// formatting and compression run on 4 threads. Written to <filename>.tmp and renamed when
+// complete. Throws std::runtime_error if the file
+// cannot be opened or written.
 void write_restart_checkpoint(const std::string& filename,
                               const particles_t& ptcls,
                               const std::map<std::string, std::vector<double>>& grid_vars,
@@ -160,6 +165,23 @@ void compute_nodal_volume(const particles_t& ptcls,
 idx_t flag_particles_leaving_grid(const particles_t& ptcls,
                                   std::vector<char>& out_of_grid,
                                   int current_step);
+
+// Append one row to conditioning.csv in output_dir: the eigenvalue estimate of the last
+// elasticity solve, the node where its lambda_min eigenvector peaks, and the support of the
+// nodes with free DOFs (V_I as a fraction of a cell). "Weak" nodes have V_I below 5% of a
+// cell; max_Du_weak / max_Du_rest compare their displacement increment (grid_vars Dux, Duy,
+// current load step) with that of all other free nodes. n_cells_1ptcl counts the cells
+// holding exactly one particle. With aggregation (agg != nullptr) the estimate refers to the
+// reduced system: the eigenvector is expanded with T, n_free is the reduced size, and the
+// support statistics skip the weak (aggregated or pinned) nodes, which are counted apart.
+void append_conditioning_row(const std::string& output_dir,
+                             int step, int ext_it, int int_it,
+                             const LinearSolver::ConditioningEstimate& ce,
+                             const ElasticityDOFMapping& dof_map,
+                             const std::vector<double>& nodal_volume,
+                             const std::map<std::string, std::vector<double>>& grid_vars,
+                             const particles_t& ptcls,
+                             const WeakNodeAggregation* agg = nullptr);
 
 // ---------------------------------------------------------------------------
 //  Load path

@@ -11,7 +11,7 @@
   "particle_fields_to_export": ["x", "y", "ux_p", "uy_p", "sigma_xx_p", "sigma_yy_p", "sigma_xy_p", "ph_field_p", "H_p", "Young_p"],
   "grid_fields_to_export": ["V_I_g", "f_inc_y_g", "f_tot_y_g", "ph_field_g"],
   "data_file": "DATA.json.gz",
-  "isMPM": true,
+  "isMPM": false,
   "n_time_it": 10,
   "n_ext_it": 100,
   "n_int_it": 100,
@@ -29,10 +29,12 @@
   "tol_ph": 1e-06,
   "tol_el": 1e-05,
   "start_step": 0,
-  "update_particle_volume": true,
+  "update_particle_volume": false,
   "k_p_override": 1e-06,
   "gravity_ramp_steps": 10,
   "min_nodal_volume_frac": 0.05,
   "freeze_history": true,
-  "water_pressure": false
+  "water_pressure": false,
+  "track_conditioning": true,
+  "aggregate_weak_nodes": true
 }
