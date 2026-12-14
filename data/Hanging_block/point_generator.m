@@ -33,7 +33,8 @@ HangingDomain = regions.rect([ceiling_width/2, y_junction + ceiling_thickness/2]
               + regions.rect([ceiling_width/2, fall_height + block_length/2], [block_width, block_length]);
 
 % Material properties (E, sigma_c in kN/m^2, rho in t/m^3)
-% sigma_c (pf_driver = "tensile_stress_threshold") from psi_c = Gc/(4*l0): with zeta = 1 the
+% sigma_c is used only by the 'threshold' seeding (see CRACK below).
+% sigma_c from psi_c = Gc/(4*l0): with zeta = 1 the
 % level-2 reaction zeta*(H/psi_c - 1) has the AT2 slope 4*l0*H/Gc. Gc 0.048, l0 3/80 m
 % give psi_c = 0.32 kN/m^2 and sigma_c = sqrt(2*E*psi_c) = 253 kN/m^2
 MATERIAL = struct(...
@@ -52,10 +53,11 @@ PHASE_FIELD = struct('length_scale', 3*cell_size, 'degradation', 0, 'energy_rele
 
 % Pre-existing crack induced by an initial history field along a polyline,
 % s(x) = 1 - d(x)/l0 for d(x) <= l0 (d = distance from CRACK.points), H_0 = 0 elsewhere:
-%   seeding 'at2'      : H_0 = B*Gc/(4*l0)*s             (pf_driver tensile_stress / spectral_strain)
-%   seeding 'threshold': H_0 = psi_c*(1 + B*s/zeta)      (tensile_stress_threshold, zeta = pf_zeta)
+%   seeding 'at2'      : H_0 = B*Gc/(4*l0)*s             (the AT2 model of this code)
+%   seeding 'threshold': H_0 = psi_c*(1 + B*s/zeta)      (only for a tensile-stress-threshold
+%                        driver, not in this version of the code)
 % Both give c_min ~ 1/(1+B) on the crack line.
-CRACK = struct('enabled', true, 'B', 1e2, 'seeding', 'threshold', 'zeta', 1);
+CRACK = struct('enabled', true, 'B', 1e2, 'seeding', 'at2', 'zeta', 1);
 crack_length   = 0.4;      % m, from the left corner of the neck-ceiling junction
 crack_tilt_deg = 0;        % deg from horizontal, >0 = tip towards the ceiling
 % n-by-2 [x y], vertices in order along the crack
