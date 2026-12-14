@@ -55,7 +55,7 @@ Examples:
     ./run.sh kakouris_1 10 0
     ./run.sh Torrioni --static
     ./run.sh Torrioni --transient
-    ./run.sh Test00_square_gravity_and_compression 100 100
+    ./run.sh Hanging_block --static
 EOF
 }
 
