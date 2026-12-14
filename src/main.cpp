@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     /*==================================
                 RUN CONFIGURATION
     ====================================*/
-    // Command-line / config-file / restart-checkpoint resolution and creation of the per-run
+    // Config-file / restart-checkpoint resolution and creation of the per-run
     // RUN_<timestamp>/ output folder all happen in resolve_run_settings() (see RunConfig.h).
     RunConfig settings;
     try {
