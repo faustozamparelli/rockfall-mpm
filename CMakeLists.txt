@@ -59,6 +59,8 @@ target_include_directories(twinfall_core PUBLIC
 )
 target_link_libraries(twinfall_core PUBLIC
     Eigen3::Eigen ZLIB::ZLIB Threads::Threads SuiteSparse::UMFPACK SuiteSparse::CHOLMOD)
+# par_unseq stays serial even where TBB is installed: same build on every machine
+target_compile_definitions(twinfall_core PUBLIC _GLIBCXX_USE_TBB_PAR_BACKEND=0)
 
 # --- The executable ---
 add_executable(${PROJECT_NAME} ${PROJECT_SOURCE_DIR}/src/main.cpp)
