@@ -1,75 +1,95 @@
-# TWINFALL
+# Frictional contact for rockfall
 
-A 2D Material Point Method (MPM) code with a phase-field model of fracture, for rock-fall and
-cliff-collapse problems. It can run quasi-static or transient (explicit dynamic), with particles
-that move (MPM) or stay fixed (FEM on the background grid).
+A 2D simulation of a rock block resting on a slope, written in C++ with the Material Point Method
+(MPM). Both the block and the slope are elastic bodies made of particles. Between them acts Coulomb
+friction, so the block can stick to the slope, slide down it or separate from it.
 
-This page explains how to build the code and run a test case on Linux or macOS. To run on the
-cluster, see [apptainer/README.md](apptainer/README.md).
+This is the project of Fausto Zamparelli and Antonello Di Rita for the course Advanced Methods for
+Scientific Computing at Politecnico di Milano. It extends TWINFALL, an MPM code for rockfall and
+cliff collapse (see [Credits](#credits)).
 
-## Project: frictional contact for rockfall
+## The project
 
-This repository is a fork of [twinfall-repo/mpm-repo](https://github.com/twinfall-repo/mpm-repo).
-It is the project of Fausto Zamparelli and Antonello Di Rita for the course Advanced Methods for
-Scientific Computing at Politecnico di Milano.
+In MPM the particles carry the material, and a background grid is used to solve the equations of
+motion at every time step. In TWINFALL all particles share one velocity field on that grid, so two
+bodies that meet in the same cell stick together. The project adds contact in these steps:
 
-In the original code all particles share one velocity field on the grid, so two bodies that meet
-in the same cell stick together. The goal of the project is to add contact with Coulomb friction
-between a rock block and the slope it rests on, so that the block can stick, slide or separate.
-The report is in [report/](report/).
+1. give each body its own velocity field on the grid;
+2. find the grid nodes where the two bodies touch, and the direction normal to the contact;
+3. correct the velocities there, so that the bodies do not enter each other and the friction force
+   stays within the Coulomb limit.
+
+The method follows Bardenhagen et al., *An improved contact algorithm for the material point method
+and application to stress propagation in granular material*, CMES 2(4), 2001. The main check is a
+block on an incline of angle θ with friction coefficient μ: it must stay still when tan θ ≤ μ, and
+otherwise slide with acceleration g (sin θ − μ cos θ).
+
+**Status:** the original code builds and passes its tests. The contact algorithm is not implemented
+yet. The detailed specification will be added to this repository before the implementation starts.
+
+## Contents
+
+| Path | What it is |
+|---|---|
+| `src/` | the solver |
+| `quadgrid/` | the background grid and the particle-grid transfers |
+| `data/` | the test cases, one folder each |
+| `tests/` | the automatic tests |
+| `report/` | the project report, in LaTeX |
+| `apptainer/` | scripts to run on a cluster ([instructions](apptainer/README.md)) |
+| `external/` | the libraries, as git submodules |
 
 ## 1. What you need
 
-- Linux, with `git`, `cmake` (3.16 or newer), a C++20 compiler (GCC 10 or newer) and zlib. On
-  Ubuntu:
-  ```bash
-  sudo apt install build-essential cmake git zlib1g-dev
-  ```
-- On macOS, see [Building on macOS](#building-on-macos) instead of the line above.
+- `git`, CMake 3.16 or newer, zlib and GCC 10 or newer (the code uses C++20). The steps below install them.
 - ParaView, to look at the results.
-- MATLAB, only to generate the input of a new case or change an existing one.
+- MATLAB, only to generate the input of the original test cases again.
 
 The other libraries (Eigen, nlohmann/json, quadgrid, OpenBLAS, SuiteSparse, GoogleTest) come as
-git submodules. You don't install them yourself.
+git submodules, each fixed to one version. You don't install them yourself.
 
 ## 2. Setup (once)
 
+Choose a folder whose full path has no spaces, because the OpenBLAS build fails otherwise.
+`setup.sh` compiles OpenBLAS and SuiteSparse into `external/install`, which takes several minutes.
+Its argument is the number of parallel compile jobs.
+
+### Linux
+
+On Ubuntu or Debian:
+
 ```bash
+sudo apt install build-essential cmake git zlib1g-dev
 git clone --recurse-submodules https://github.com/faustozamparelli/mpm-repo.git
 cd mpm-repo
-./setup.sh 8        # 8 = number of parallel compile jobs
+./setup.sh 8
 ```
 
-`setup.sh` downloads the submodules and compiles OpenBLAS and SuiteSparse into `external/install`.
-This takes several minutes, and you only do it once per machine. After a `git pull` that moves a
-submodule, run `git submodule update --init --recursive` again.
+### Windows
 
-### Building on macOS
+Use the Windows Subsystem for Linux (WSL). In PowerShell, run `wsl --install -d Ubuntu`, restart if
+asked, and open Ubuntu. Then follow the Linux steps in the Ubuntu terminal. Clone inside the Linux
+home folder (`~`), not under `/mnt/c`, where file access is much slower.
+
+### macOS
 
 Apple's compiler does not provide the parallel algorithms of the C++ standard library that the code
-uses, so TWINFALL needs GCC from [Homebrew](https://brew.sh). Clone the repository in a folder
-whose full path has no spaces, because the OpenBLAS build fails otherwise. Then, once:
+uses, so use GCC from [Homebrew](https://brew.sh):
 
 ```bash
 brew install gcc cmake
+git clone --recurse-submodules https://github.com/faustozamparelli/mpm-repo.git
+cd mpm-repo
 export SDKROOT="$(xcrun --show-sdk-path)"
 ./setup.sh 8
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-16 \
     -DCMAKE_CXX_FLAGS="-O3 -march=native -funroll-loops -ffast-math -DNDEBUG"
 ```
 
-Replace `g++-16` with the installed version if it is different. After this, `./run.sh CASE` works
-as described below, because it reuses the compiler chosen here. Set `SDKROOT` again in every new
-terminal in which you compile. To build and run the tests:
+Replace `16` with the version Homebrew installed, if it is different. `run.sh` then keeps using this
+compiler. Set `SDKROOT` again in every new terminal in which you compile.
 
-```bash
-cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DTWINFALL_TESTS=ON \
-    -DCMAKE_CXX_COMPILER=g++-16 -DCMAKE_CXX_FLAGS="-funroll-loops -ffast-math"
-cmake --build build-tests -j 8
-OPENBLAS_NUM_THREADS=1 ctest --test-dir build-tests -j 8
-```
-
-Tested on Apple Silicon with GCC 16.2.0 and CMake 4.5.2.
+After a `git pull` that moves a submodule, run `git submodule update --init --recursive` on any system.
 
 ## 3. Run a case
 
@@ -173,15 +193,31 @@ The keys you will change most often:
 
 ## 8. Tests
 
+On Linux and WSL:
+
 ```bash
 ./run.sh --test            # builds the test suite in build-tests/ and runs it
 ./run.sh --test -L unit    # only the unit tests
 ```
 
-The tests also run on GitHub for every pull request.
+On macOS:
+
+```bash
+cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DTWINFALL_TESTS=ON \
+    -DCMAKE_CXX_COMPILER=g++-16 -DCMAKE_CXX_FLAGS="-funroll-loops -ffast-math"
+cmake --build build-tests -j 8
+OPENBLAS_NUM_THREADS=1 ctest --test-dir build-tests -j 8
+```
+
+The tests also run on GitHub, on Linux and macOS, for every pull request.
 
 ## Notes
 
-- Large cases need several GB of RAM. Check `free -m` before you start one on a laptop.
+- Large cases need several GB of RAM. Check how much is free before you start one on a laptop.
 - `TWINFALL_BUILD=<folder> ./run.sh ...` builds in another folder, for example to keep a
   different version of the binary.
+
+## Credits
+
+The project starts from [TWINFALL](https://github.com/twinfall-repo/mpm-repo), which provides the MPM
+solver, the phase-field model of fracture and the original test cases.
