@@ -1,0 +1,42 @@
+# Build the project and run its tests on Linux and macOS with the same script that users run.
+name: Rockfall
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install GCC (macOS only, Ubuntu has it)
+        if: runner.os == 'macOS'
+        run: brew install gcc
+
+      # Rebuilt only when one of the libraries or its build script changes
+      - name: Key of the libraries
+        id: libraries
+        run: echo "commits=$(git rev-parse HEAD:external/OpenBLAS HEAD:external/SuiteSparse | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: external/install
+          key: libraries-${{ matrix.os }}-${{ steps.libraries.outputs.commits }}${{ hashFiles('external/build_deps.sh') }}
+
+      - run: ./rockfall/build.sh --test
