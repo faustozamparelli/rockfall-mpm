@@ -5,11 +5,12 @@ Coulomb friction acts between them, so the block can stick, slide or separate. T
 uses the Material Point Method (MPM): particles carry the material, and a grid is used at every time
 step to solve the equations of motion.
 
-![The block on the slope, and the simplified setup of the first tests](doc/problem.png)
+![The block on the slope, and the simplified setup of the first tests](doc/figures/problem.png)
 
 It extends [TWINFALL](../README.md), an MPM code for rockfall and cliff collapse. In TWINFALL all
-particles share one velocity on the grid, so two bodies that touch stick together. In the
-case below, a block that should slide 499 mm in half a second moves 0.26 mm.
+particles share one velocity on the grid, so two bodies that touch stick together:
+
+![Without contact the block does not slide](doc/figures/baseline.png)
 
 **Goal:** add a contact and friction model that matches the exact motion of a block on an incline,
 does not create energy, and runs in parallel.
@@ -23,7 +24,7 @@ model is not implemented yet.
 | [doc/design-log.md](doc/design-log.md) | every choice we made, the alternatives and the reasons |
 | `doc/report/` | the report, in LaTeX |
 | `cases/` | the simulations, one folder each |
-| `scripts/` | the Python script that creates the cases |
+| `scripts/` | Python scripts that create the cases and draw the figures |
 
 Everything we write is in this folder. The rest of the repository is the original code.
 
@@ -61,6 +62,9 @@ python3 rockfall/scripts/make_case.py rockfall/cases/no_contact_baseline
 The first command writes the particles, the second runs the original solver on them in about a
 minute. The results go to a new `RUN_<date>` folder inside the case. Open its `particles_time_*.vtp`
 files in [ParaView](https://www.paraview.org) to see the motion.
+
+To draw the figures of this page again: `pip install matplotlib numpy vtk`, then
+`python3 rockfall/scripts/plot_overview.py`.
 
 ## Authors
 

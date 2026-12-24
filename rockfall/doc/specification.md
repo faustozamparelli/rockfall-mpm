@@ -65,6 +65,8 @@ Steps 1 to 4 and 6 are those of the original code, called once per body.
 
 The method is that of Bardenhagen et al. (2001). It runs on every node that has mass from both bodies.
 
+![Velocities at a shared node before and after the contact step](figures/contact_node.png)
+
 **Normal.** The gradient of the mass points out of each body. We take it from the slope, and use the
 opposite direction for the block:
 

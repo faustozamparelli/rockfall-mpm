@@ -26,7 +26,7 @@ entry that names the old one. The report is written from this file.
 | 19 | 24 Dec 2026 | First tests on a flat surface with tilted gravity | a real slope from the start | Same physics, but the surface follows the grid, so an error in the contact step is not mixed with one in the normal |
 | 20 | 24 Dec 2026 | Cases generated with Python | MATLAB or Octave, as in the original code | Free, available everywhere, and it needs only the standard library |
 | 21 | 24 Dec 2026 | $`E`$ = 50 MPa in the tests | the stiffness of real rock | The largest time step falls with the square root of the stiffness. The block still behaves almost like a rigid one |
-| 22 | 24 Dec 2026 | Figures of results go in the pull requests. The repository keeps only those that the README or the report needs | keep all figures and the scripts that draw them | The repository stays small and easy to read |
+| 22 | 24 Dec 2026 | Every picture in the repository is used by a document | no pictures at all; a folder with every plot we make | Pictures help the reader, but files that nothing points to only add clutter |
 
 ## Checks behind the choices
 
