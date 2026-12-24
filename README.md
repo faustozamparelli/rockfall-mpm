@@ -4,8 +4,19 @@ A 2D Material Point Method (MPM) code with a phase-field model of fracture, for 
 cliff-collapse problems. It can run quasi-static or transient (explicit dynamic), with particles
 that move (MPM) or stay fixed (FEM on the background grid).
 
-This page explains how to build the code and run a test case on a Linux machine. To run on the
+This page explains how to build the code and run a test case on Linux or macOS. To run on the
 cluster, see [apptainer/README.md](apptainer/README.md).
+
+## Project: frictional contact for rockfall
+
+This repository is a fork of [twinfall-repo/mpm-repo](https://github.com/twinfall-repo/mpm-repo).
+It is the project of Fausto Zamparelli and Antonello Di Rita for the course Advanced Methods for
+Scientific Computing at Politecnico di Milano.
+
+In the original code all particles share one velocity field on the grid, so two bodies that meet
+in the same cell stick together. The goal of the project is to add contact with Coulomb friction
+between a rock block and the slope it rests on, so that the block can stick, slide or separate.
+The report is in [report/](report/).
 
 ## 1. What you need
 
@@ -14,6 +25,7 @@ cluster, see [apptainer/README.md](apptainer/README.md).
   ```bash
   sudo apt install build-essential cmake git zlib1g-dev
   ```
+- On macOS, see [Building on macOS](#building-on-macos) instead of the line above.
 - ParaView, to look at the results.
 - MATLAB, only to generate the input of a new case or change an existing one.
 
@@ -23,7 +35,7 @@ git submodules. You don't install them yourself.
 ## 2. Setup (once)
 
 ```bash
-git clone --recurse-submodules git@github.com:twinfall-repo/mpm-repo.git
+git clone --recurse-submodules https://github.com/faustozamparelli/mpm-repo.git
 cd mpm-repo
 ./setup.sh 8        # 8 = number of parallel compile jobs
 ```
@@ -31,6 +43,33 @@ cd mpm-repo
 `setup.sh` downloads the submodules and compiles OpenBLAS and SuiteSparse into `external/install`.
 This takes several minutes, and you only do it once per machine. After a `git pull` that moves a
 submodule, run `git submodule update --init --recursive` again.
+
+### Building on macOS
+
+Apple's compiler does not provide the parallel algorithms of the C++ standard library that the code
+uses, so TWINFALL needs GCC from [Homebrew](https://brew.sh). Clone the repository in a folder
+whose full path has no spaces, because the OpenBLAS build fails otherwise. Then, once:
+
+```bash
+brew install gcc cmake
+export SDKROOT="$(xcrun --show-sdk-path)"
+./setup.sh 8
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-16 \
+    -DCMAKE_CXX_FLAGS="-O3 -march=native -funroll-loops -ffast-math -DNDEBUG"
+```
+
+Replace `g++-16` with the installed version if it is different. After this, `./run.sh CASE` works
+as described below, because it reuses the compiler chosen here. Set `SDKROOT` again in every new
+terminal in which you compile. To build and run the tests:
+
+```bash
+cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DTWINFALL_TESTS=ON \
+    -DCMAKE_CXX_COMPILER=g++-16 -DCMAKE_CXX_FLAGS="-funroll-loops -ffast-math"
+cmake --build build-tests -j 8
+OPENBLAS_NUM_THREADS=1 ctest --test-dir build-tests -j 8
+```
+
+Tested on Apple Silicon with GCC 16.2.0 and CMake 4.5.2.
 
 ## 3. Run a case
 
