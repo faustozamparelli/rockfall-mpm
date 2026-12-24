@@ -1,5 +1,7 @@
 # TWINFALL
 
+> **This fork adds frictional contact between a rock block and a slope. Our project is in [rockfall/](rockfall/README.md).**
+
 A 2D Material Point Method (MPM) code with a phase-field model of fracture, for rock-fall and
 cliff-collapse problems. It can run quasi-static or transient (explicit dynamic), with particles
 that move (MPM) or stay fixed (FEM on the background grid).
