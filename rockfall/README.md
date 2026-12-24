@@ -30,7 +30,7 @@ Everything we write is in this folder. The rest of the repository is the origina
 
 ## Install
 
-You need Git, CMake 3.16 or newer, zlib and GCC 10 or newer.
+You need Git, CMake 3.22 or newer, zlib and GCC 10 or newer.
 
 | System | Command |
 |---|---|

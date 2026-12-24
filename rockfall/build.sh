@@ -33,8 +33,8 @@ if [[ ! -f "${ROOT}/external/install/lib/cmake/UMFPACK/UMFPACKConfig.cmake" ]]; 
     "${ROOT}/setup.sh" "${JOBS}"
 fi
 
-# Same numerical flags as run.sh in the original code, without -march=native, so that the program
-# also runs on another machine
+# Same numerical flags as run.sh in the original code, without -march=native, so that every
+# machine builds with the same settings
 cmake -S "${HERE}" -B "${HERE}/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${CXX}" \
     -DCMAKE_CXX_FLAGS="-funroll-loops -ffast-math"
 cmake --build "${HERE}/build" -j "${JOBS}"

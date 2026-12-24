@@ -28,6 +28,9 @@ BLOCK = (0.5, 1.0, 0.5)  # left edge, width, height; it starts in contact with t
 RHO, NU, G = 2500.0, 0.3, 9.81
 
 h, ppc = args.h, args.ppc
+for length in (*DOMAIN, LAYER_HEIGHT, *BLOCK):
+    if abs(length / h - round(length / h)) > 1e-9:
+        parser.error(f"--h must divide {length} m exactly")
 nx, ny = round(DOMAIN[0] / h), round(DOMAIN[1] / h)
 
 

@@ -29,6 +29,10 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install gcc
 
+      - name: Install zlib (Linux only)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+
       # Rebuilt only when one of the libraries or its build script changes
       - name: Key of the libraries
         id: libraries
