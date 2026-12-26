@@ -11,3 +11,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(TWINFALL_TESTS ON CACHE BOOL "Build the TWINFALL test suite")
 enable_testing()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. twinfall)
+
+# Our tests
+add_subdirectory(tests)

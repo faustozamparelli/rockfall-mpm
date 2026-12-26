@@ -1,4 +1,5 @@
 # Written by scripts/make_case.py
 cases/*/DATA.json.gz
+cases/V*/
 # Results of the runs
 cases/*/RUN_*
