@@ -27,6 +27,14 @@ entry that names the old one. The report is written from this file.
 | 20 | 24 Dec 2026 | Cases generated with Python | MATLAB or Octave, as in the original code | Free, available everywhere, and it needs only the standard library |
 | 21 | 24 Dec 2026 | $`E`$ = 50 MPa in the tests | the stiffness of real rock | The largest time step falls with the square root of the stiffness. The block still behaves almost like a rigid one |
 | 22 | 24 Dec 2026 | Every picture in the repository is used by a document | no pictures at all; a folder with every plot we make | Pictures help the reader, but files that nothing points to only add clutter |
+| 23 | 26 Dec 2026 | One script with a table of the tests | one script per test, as in the original code; input files in the repository | The tests differ in six numbers. The files are large and can be made again in seconds |
+| 24 | 26 Dec 2026 | Gravity grows over 0.1 s when the block starts in contact, and is constant when it falls | always constant; always growing | The block settles without bouncing. A fall needs constant gravity to compare with $`v = gt`$ and to check the energy |
+| 25 | 26 Dec 2026 | μ = 0.5 in V4 and V6, 0.3 in V5 | one value for all | V4 at 20° is 6.6° below the angle where sliding starts, and V5 at 30° is 13.3° above it, so each has one clear answer. V6 covers what is in between |
+| 26 | 26 Dec 2026 | V6 at 1° and 2° on each side of arctan μ | a finer list of angles | 1° is our target. At + 1° the block moves by about 0.8 cells, well above the drift that we allow for a still block |
+| 27 | 26 Dec 2026 | Real slope: vertical columns of particles, spread evenly from the bottom up to the surface | rows of particles turned with the slope; particles aligned with the grid and cut along the surface | Our first version had turned rows, and it became unstable (check E). The cut gives a surface with steps. The columns follow the slope and fill the grid up to its sides |
+| 28 | 26 Dec 2026 | The time step is scaled with the grid spacing and the stiffness | the same step for all | A finer grid needs a smaller step to stay stable |
+| 29 | 26 Dec 2026 | Our tests use GoogleTest, in `rockfall/tests/`, and run with those of the original code | a separate framework or command | It is already in the repository, and `build.sh --test` runs everything |
+| 30 | 26 Dec 2026 | The automatic tests write the cases with cells of 0.05 m | the 0.025 m of the specification | Four times fewer particles, and the same geometry |
 
 ## Checks behind the choices
 
@@ -45,8 +53,21 @@ the surface is flat, and by more after the block has moved by a part of a cell. 
 of the slope is exactly vertical at the same nodes. Inside the slope its gradient is zero, which is why the
 specification has a second choice there.
 
+**D. The cases with the original solver (choice 23).** The original solver reads all the cases and runs their
+first 200 steps. V1 needs no contact model, so we ran it to the end: after 4000 steps every particle of the
+block has the exact velocity $`gt`$ = 1.962 m/s, with an error below $`10^{-14}`$ m/s.
+
+**E. Particles of the real slope (choice 27).** We ran V7 at 30° with the original solver for the whole 0.5 s.
+With rows of particles turned with the slope, single particles near the sides became unstable after about
+0.1 s, and their stress reached 420 MPa, eight times $`E`$. With vertical columns the largest stress stays
+at 0.12 MPa, and up to 0.2 s half the time step gives nearly the same values. The limit of section 5 of the
+specification did not warn us: it looks at the size of the cells, not at how the particles are placed in them.
+
 ## Observations
 
+- In V8 the original solver, which has no contact model, gives a few particles near the surface very high
+  stresses after the block hits the slope: 150 MPa at the end of the run, and 9 MPa with half the time step.
+  When our contact model runs V8, we have to check that the result does not depend on the time step.
 - The original functions print timing lines at every step. With two bodies this fills the log, so our program
   has to silence them.
 - In the case `Hanging_block` of the original code, with fracture on, the kinetic energy grows after the block hits

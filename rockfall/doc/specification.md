@@ -146,7 +146,7 @@ original source file changes.
 | `scripts/make_case.py` | places the particles and marks each one with its body |
 
 **Input.** The JSON format of the original code, plus the integer particle field `body` (0 for the slope, 1
-for the block). Our settings are the friction coefficient `mu`, the limiter `gamma` and the parallel
+for the block). Our settings, in `config.json`, are the friction coefficient `mu`, the limiter `gamma` and the parallel
 strategy.
 
 **Output.** ParaView files with the particles, and one CSV file with time, position and velocity of the
@@ -192,6 +192,23 @@ but the surface follows the grid, so errors are easy to locate.
 V0 to V3b and a short version of V4 and V5 run automatically with every pull request. V5 is repeated for
 different grid spacing, time step, particles per cell, μ and FLIP share. The targets are our own first
 estimate. If we have to change one, the design log says why.
+
+`scripts/make_case.py` writes the input of V1 to V8. V0 works on a single node and needs no input. The
+angle, μ and the grid can be changed from the command line for the studies.
+
+![Particles at the start of four tests](figures/cases.png)
+
+| Name in the script | θ | μ | Gap under the block | Simulated time | Gravity |
+|---|---|---|---|---|---|
+| `V1` | 0° | 0 | 0.25 m | 0.2 s | constant |
+| `V2` | 0° | 0.3 | none | 0.3 s | grows over 0.1 s |
+| `V3` | 0° | 0 | 0.1 m | 0.4 s | constant |
+| `V3b` | 30° | 0 | none | 0.5 s | grows over 0.1 s |
+| `V4` | 20° | 0.5 | none | 0.5 s | grows over 0.1 s |
+| `V5` | 30° | 0.3 | none | 0.5 s | grows over 0.1 s |
+| `V6_-2`, `V6_-1`, `V6_+1`, `V6_+2` | arctan μ − 2°, − 1°, + 1°, + 2° | 0.5 | none | 0.5 s | grows over 0.1 s |
+| `V7_stick`, `V7_slide` | those of V4 and V5 | those of V4 and V5 | none | 0.5 s | grows over 0.1 s |
+| `V8` | 30° | 0.3 | 0.2 m | 0.8 s | constant |
 
 **Energy.** We record kinetic, elastic and gravitational energy and the work lost to friction. What
 is left over is numerical dissipation, which we report separately from friction.

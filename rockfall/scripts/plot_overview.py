@@ -4,6 +4,11 @@ Run the baseline case first (see rockfall/README.md), then:
     pip install matplotlib numpy vtk
     python3 rockfall/scripts/plot_overview.py
 """
+import gzip
+import json
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import matplotlib
@@ -86,6 +91,32 @@ def contact_node():
     fig.savefig(FIGURES / "contact_node.png", dpi=200)
 
 
+def cases():
+    """Particles at the start of four tests, and the direction of gravity."""
+    fig, axes = plt.subplots(2, 2, figsize=(9, 6), sharex=True, height_ratios=(1, 2.2))
+    titles = {"V5": "V2 to V6, except V3: in contact (V2: vertical g)",
+              "V3": "V1, V3: the block falls on a flat surface",
+              "V7_slide": "V7: in contact, real slope", "V8": "V8: the block falls on a real slope"}
+    for ax, (name, title) in zip(axes.flat, titles.items()):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable, ROOT / "scripts/make_case.py", folder, "--test", name],
+                           check=True, stdout=subprocess.DEVNULL)
+            with gzip.open(Path(folder) / "DATA.json.gz") as f:
+                data = json.load(f)
+        x, y, body = np.array(data["x"]), np.array(data["y"]), np.array(data["iprops"]["body"])
+        for b, colour in ((0, ORANGE), (1, BLUE)):
+            ax.plot(x[body == b], y[body == b], ".", color=colour, ms=0.8, rasterized=True)
+        gravity = np.array([data["dprops"]["b_x_p"][0], data["dprops"]["b_y_p"][0]]) / G
+        top = data["grid_properties"]["ny"] * data["grid_properties"]["hy"]
+        arrow(ax, (3.2, top - 0.15), 0.5 * gravity, INK, "g", 0.12 * gravity)
+        ax.set(aspect="equal", xlim=(0, 4), ylim=(0, top), ylabel="y [m]")
+        ax.set_title(title, loc="left", fontsize=11)
+    for ax in axes[1]:
+        ax.set_xlabel("x [m]")
+    fig.tight_layout()
+    fig.savefig(FIGURES / "cases.png", dpi=150)
+
+
 def exact_displacement(t, acceleration):
     """Displacement from rest when gravity grows linearly during RAMP and is constant after."""
     after = t - RAMP
@@ -144,4 +175,5 @@ def baseline():
 FIGURES.mkdir(parents=True, exist_ok=True)
 problem()
 contact_node()
+cases()
 baseline()
